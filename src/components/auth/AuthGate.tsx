@@ -1,17 +1,23 @@
 import React, { useRef, useState } from 'react';
-import { Eye, EyeOff, Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
 import { MitraMascot } from '../mascot/MitraMascot';
 import { DarpanLogo } from '../layout/DarpanLogo';
 import { loginApi, registerApi, type AuthUser } from '../../lib/api';
 
 interface AuthGateProps {
+  initialMode?: 'login' | 'register';
   onAuthenticated: (user: AuthUser) => void;
+  onBack?: () => void;
 }
 
 type AuthMode = 'login' | 'register';
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
-  const [authMode, setAuthMode] = useState<AuthMode>('login');
+export const AuthGate: React.FC<AuthGateProps> = ({
+  initialMode = 'login',
+  onAuthenticated,
+  onBack,
+}) => {
+  const [authMode, setAuthMode] = useState<AuthMode>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -79,6 +85,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   return (
     <div className="min-h-screen flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md space-y-5">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-400 hover:text-emerald-300 px-2 py-1 -ml-2 rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            Back to Home
+          </button>
+        )}
+
         {/* Brand Header */}
         <header className="text-center space-y-2">
           <div className="inline-flex items-center gap-2.5 justify-center">
@@ -107,6 +124,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           onToggleHidden={() => setMitraHidden((v) => !v)}
           onToggleReduceMotion={() => setReduceMotion((v) => !v)}
           compact
+          interactive
         />
 
         {/* Frosted Dark Auth Card */}

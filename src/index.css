@@ -120,12 +120,68 @@
   animation: mitra-pulse 3.2s ease-in-out infinite;
 }
 
+.mitra-3d-shell {
+  transform: perspective(900px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transform-style: preserve-3d;
+  transition: transform 0.16s ease-out;
+  will-change: transform;
+}
+
+.mitra-eyes-track {
+  transform: translate3d(var(--eye-x, 0px), var(--eye-y, 0px), 0);
+  transition: transform 0.1s ease-out;
+}
+
+@keyframes mitra-bounce {
+  0% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(-9px) scale(1.06) rotate(-4deg); }
+  55% { transform: translateY(-3px) scale(1.03) rotate(4deg); }
+  80% { transform: translateY(-5px) scale(1.01) rotate(-2deg); }
+  100% { transform: translateY(0) scale(1) rotate(0deg); }
+}
+
+@keyframes mitra-wave {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-24deg); }
+  45% { transform: rotate(14deg); }
+  70% { transform: rotate(-18deg); }
+}
+
+@keyframes mitra-sparkle-pop {
+  0% { opacity: 0; transform: scale(0.75); }
+  35% { opacity: 0.95; transform: scale(1.12); }
+  100% { opacity: 0; transform: scale(1.38); }
+}
+
+.mitra-reacting {
+  animation: mitra-bounce 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mitra-wave {
+  transform-origin: 96px 66px;
+  animation: mitra-wave 0.65s ease-in-out;
+}
+
+.mitra-sparkle-ring {
+  transform-origin: 60px 60px;
+  animation: mitra-sparkle-pop 0.65s ease-out forwards;
+}
+
 .reduce-motion .mitra-float,
 .reduce-motion .mitra-tilt,
 .reduce-motion .mitra-blink,
 .reduce-motion .mitra-orbit,
-.reduce-motion .mitra-pulse {
+.reduce-motion .mitra-pulse,
+.reduce-motion .mitra-reacting,
+.reduce-motion .mitra-wave,
+.reduce-motion .mitra-sparkle-ring {
   animation: none !important;
+}
+
+.reduce-motion .mitra-3d-shell,
+.reduce-motion .mitra-eyes-track {
+  transform: none !important;
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -133,8 +189,16 @@
   .mitra-tilt,
   .mitra-blink,
   .mitra-orbit,
-  .mitra-pulse {
+  .mitra-pulse,
+  .mitra-reacting,
+  .mitra-wave,
+  .mitra-sparkle-ring {
     animation: none !important;
+  }
+  .mitra-3d-shell,
+  .mitra-eyes-track {
+    transform: none !important;
+    transition: none !important;
   }
 }
 

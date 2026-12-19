@@ -1,9 +1,9 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { AuthGate } from './components/auth/AuthGate';
 import { EvidenceDrawer } from './components/insights/EvidenceDrawer';
 import { NavHeader } from './components/layout/NavHeader';
 import { MitraMascot } from './components/mascot/MitraMascot';
 import { DataStudio } from './components/views/DataStudio';
+import { LandingPage } from './components/views/LandingPage';
 import {
   ApiError,
   getSessionMe,
@@ -28,7 +28,10 @@ import type {
   YearRecord,
 } from './types/records';
 
-// Code-split heavy views so initial login/studio load stays fast and tiny
+// Code-split auth gate and heavy workspace views so LandingPage renders instantaneously
+const AuthGate = lazy(() =>
+  import('./components/auth/AuthGate').then((m) => ({ default: m.AuthGate }))
+);
 const ReviewDashboard = lazy(() =>
   import('./components/views/ReviewDashboard').then((m) => ({ default: m.ReviewDashboard }))
 );
@@ -71,6 +74,7 @@ const ViewLoadingFallback: React.FC = () => (
 export const App: React.FC = () => {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [guestView, setGuestView] = useState<'landing' | 'login' | 'register'>('landing');
 
   const [mode, setMode] = useState<AppMode>('personal');
   const [activeTab, setActiveTab] = useState<AppTab>(() => pathToTab(window.location.pathname));
@@ -282,6 +286,7 @@ export const App: React.FC = () => {
     if (err instanceof ApiError && err.status === 401) {
       resetMemoryState();
       setAuthUser(null);
+      setGuestView('login');
       return true;
     }
     return false;
@@ -295,6 +300,7 @@ export const App: React.FC = () => {
     }
     resetMemoryState();
     setAuthUser(null);
+    setGuestView('landing');
   };
 
   const handleAuthenticated = (user: AuthUser) => {
@@ -480,7 +486,26 @@ export const App: React.FC = () => {
   }
 
   if (!authUser) {
-    return <AuthGate onAuthenticated={handleAuthenticated} />;
+    if (guestView === 'landing') {
+      return (
+        <LandingPage
+          reduceMotion={reduceMotion}
+          onToggleReduceMotion={() => setReduceMotion((v) => !v)}
+          onOpenAuth={(mode) => setGuestView(mode)}
+        />
+      );
+    }
+
+    return (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <AuthGate
+          key={guestView}
+          initialMode={guestView}
+          onAuthenticated={handleAuthenticated}
+          onBack={() => setGuestView('landing')}
+        />
+      </Suspense>
+    );
   }
 
   return (
@@ -509,6 +534,7 @@ export const App: React.FC = () => {
             onToggleHidden={() => setMitraHidden((v) => !v)}
             onToggleReduceMotion={() => setReduceMotion((v) => !v)}
             compact={activeTab !== 'upload'}
+            interactive
           />
         </div>
 
