@@ -84,6 +84,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center px-4 py-10">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-400 focus:text-[#0B0D12] focus:text-xs focus:font-semibold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <div className="w-full max-w-md space-y-5">
         {onBack && (
           <button
@@ -128,7 +134,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         />
 
         {/* Frosted Dark Auth Card */}
-        <main className="darpan-card rounded-2xl p-6 space-y-5 border border-white/[0.09]">
+        <main id="main-content" tabIndex={-1} className="darpan-card rounded-2xl p-6 space-y-5 border border-white/[0.09] focus:outline-none">
           <div
             role="tablist"
             aria-label="Authentication mode"

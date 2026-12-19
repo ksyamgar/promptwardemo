@@ -1,5 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
+import { BoundedTtlMap, type BoundedTtlMapOptions } from './boundedStore';
 import { validateExternalHttpsUrl } from './urlValidation';
+
+export type BoundedMemoryRateLimitStoreOptions = BoundedTtlMapOptions;
 
 export interface RateLimitDecision {
   allowed: boolean;
@@ -19,40 +22,20 @@ export interface RateLimitStore {
   dispose?(): void;
 }
 
-interface MemoryBucket {
-  timestamps: number[];
-  expiresAtMs: number;
-}
-
-export interface BoundedMemoryRateLimitStoreOptions {
-  maxEntries?: number;
-  cleanupIntervalMs?: number;
-}
-
 /**
  * Default single-instance rate limit store with:
- *  - strict `maxEntries` cap using LRU eviction (via JS Map insertion order)
+ *  - strict `maxEntries` cap using LRU eviction (via BoundedTtlMap)
  *  - automatic TTL pruning (both periodic unref'd sweep and lazy eviction on cap)
  */
 export class BoundedMemoryRateLimitStore implements RateLimitStore {
   readonly name = 'bounded-memory';
-  private readonly maxEntries: number;
-  private readonly cleanupIntervalMs: number;
-  private readonly buckets = new Map<string, MemoryBucket>();
-  private lastCleanupMs = Date.now();
-  private timer: NodeJS.Timeout | null = null;
+  private readonly buckets: BoundedTtlMap<string, number[]>;
 
   constructor(options: BoundedMemoryRateLimitStoreOptions = {}) {
-    this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 1000));
-    this.cleanupIntervalMs = Math.max(0, Math.floor(options.cleanupIntervalMs ?? 60_000));
-
-    if (this.cleanupIntervalMs > 0) {
-      this.timer = setInterval(() => {
-        this.prune(Date.now());
-      }, this.cleanupIntervalMs);
-      // Do not prevent clean Node process shutdown or test exit
-      this.timer.unref?.();
-    }
+    this.buckets = new BoundedTtlMap<string, number[]>({
+      maxEntries: options.maxEntries ?? 1000,
+      cleanupIntervalMs: options.cleanupIntervalMs ?? 60_000,
+    });
   }
 
   get size(): number {
@@ -67,22 +50,11 @@ export class BoundedMemoryRateLimitStore implements RateLimitStore {
    * Removes buckets whose TTL has expired. Returns the number of evicted keys.
    */
   prune(nowMs = Date.now()): number {
-    let removed = 0;
-    for (const [key, entry] of this.buckets) {
-      if (entry.expiresAtMs <= nowMs) {
-        this.buckets.delete(key);
-        removed++;
-      }
-    }
-    this.lastCleanupMs = nowMs;
-    return removed;
+    return this.buckets.prune(nowMs);
   }
 
   dispose(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.buckets.dispose();
   }
 
   async check(
@@ -95,24 +67,16 @@ export class BoundedMemoryRateLimitStore implements RateLimitStore {
     const safeLimit = Math.max(1, Math.floor(limit));
     const safeWindowMs = Math.max(1, Math.floor(windowMs));
 
-    if (this.cleanupIntervalMs > 0 && nowMs - this.lastCleanupMs >= this.cleanupIntervalMs) {
-      this.prune(nowMs);
-    }
-
-    const existing = this.buckets.get(key);
+    const existing = this.buckets.get(key, nowMs);
     const cutoff = nowMs - safeWindowMs;
-    const recent = existing ? existing.timestamps.filter((ts) => ts > cutoff) : [];
+    const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
 
     if (recent.length >= safeLimit) {
       const oldest = recent[0];
       const resetAtMs = oldest + safeWindowMs;
       const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
       // Refresh MRU position so active throttled clients aren't evicted to bypass limits
-      this.buckets.delete(key);
-      this.buckets.set(key, {
-        timestamps: recent,
-        expiresAtMs: recent[recent.length - 1] + safeWindowMs,
-      });
+      this.buckets.set(key, recent, safeWindowMs, nowMs);
       return {
         allowed: false,
         remaining: 0,
@@ -123,22 +87,7 @@ export class BoundedMemoryRateLimitStore implements RateLimitStore {
     }
 
     recent.push(nowMs);
-
-    if (this.buckets.has(key)) {
-      this.buckets.delete(key);
-    } else if (this.buckets.size >= this.maxEntries) {
-      this.prune(nowMs);
-      while (this.buckets.size >= this.maxEntries) {
-        const lruKey = this.buckets.keys().next().value;
-        if (lruKey === undefined) break;
-        this.buckets.delete(lruKey);
-      }
-    }
-
-    this.buckets.set(key, {
-      timestamps: recent,
-      expiresAtMs: nowMs + safeWindowMs,
-    });
+    this.buckets.set(key, recent, safeWindowMs, nowMs);
 
     return {
       allowed: true,

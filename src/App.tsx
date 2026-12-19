@@ -141,16 +141,17 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Verify active server session cookie on initial load
+  // Verify active server session cookie on initial load (with StrictMode abort cleanup)
   useEffect(() => {
     let active = true;
-    void getSessionMe()
+    const controller = new AbortController();
+    void getSessionMe(controller.signal)
       .then((user) => {
         if (!active) return;
         setAuthUser(user);
       })
-      .catch(() => {
-        if (!active) return;
+      .catch((err) => {
+        if (!active || isAbortError(err)) return;
         setAuthUser(null);
       })
       .finally(() => {
@@ -158,6 +159,7 @@ export const App: React.FC = () => {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
 
@@ -588,6 +590,13 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-400 focus:text-[#0B0D12] focus:text-xs focus:font-semibold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       <NavHeader
         mode={mode}
         activeTab={activeTab}
@@ -601,7 +610,7 @@ export const App: React.FC = () => {
         onSignOut={() => void handleSignOut()}
       />
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-5 py-5 space-y-5">
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-5 py-5 space-y-5 focus:outline-none">
         {/* Companion Mascot (hidden on print) */}
         <div className="no-print">
           <MitraMascot

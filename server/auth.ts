@@ -1,5 +1,6 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { BoundedTtlMap } from './boundedStore';
 import { validateExternalHttpsUrl } from './urlValidation';
 
 export const SESSION_COOKIE_NAME = 'darpan_session';
@@ -52,20 +53,30 @@ export function toPublicUser(user: StoredUser): PublicUser {
   };
 }
 
+function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
 /**
- * Hashes a password with scrypt + unique random 16-byte salt.
+ * Hashes a password asynchronously with scrypt + unique random 16-byte salt
+ * so concurrent requests never block the Node.js event loop.
  * Output format: `scrypt$<saltHex>$<derivedKeyHex>`.
  */
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(SCRYPT_SALT_BYTES);
-  const derived = scryptSync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS);
+  const derived = await scryptAsync(password, salt);
   return `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
 }
 
 /**
- * Constant-time scrypt password verification using crypto.timingSafeEqual.
+ * Asynchronous, constant-time scrypt password verification using crypto.timingSafeEqual.
  */
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
   const [, saltHex, keyHex] = parts;
@@ -77,18 +88,22 @@ export function verifyPassword(password: string, storedHash: string): boolean {
     if (salt.length !== SCRYPT_SALT_BYTES || expected.length !== SCRYPT_KEY_LENGTH) {
       return false;
     }
-    const actual = scryptSync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS);
+    const actual = await scryptAsync(password, salt);
     return timingSafeEqual(actual, expected);
   } catch {
     return false;
   }
 }
 
-// Precomputed dummy hash to equalize timing when login email does not exist
-const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(24).toString('hex'));
+// Lazily computed dummy hash to equalize timing when login email does not exist
+let dummyHashPromise: Promise<string> | null = null;
 
-export function verifyAgainstDummy(password: string): void {
-  verifyPassword(password, DUMMY_PASSWORD_HASH);
+export async function verifyAgainstDummy(password: string): Promise<void> {
+  if (!dummyHashPromise) {
+    dummyHashPromise = hashPassword(randomBytes(24).toString('hex'));
+  }
+  const dummyHash = await dummyHashPromise;
+  await verifyPassword(password, dummyHash);
 }
 
 /**
@@ -261,11 +276,13 @@ export function buildClearSessionCookieHeader(options: { secure: boolean }): str
  * immediately without unbounded memory growth.
  */
 export class BoundedRevocationList {
-  private readonly maxEntries: number;
-  private readonly entries = new Map<string, number>();
+  private readonly entries: BoundedTtlMap<string, true>;
 
   constructor(maxEntries = 2000) {
-    this.maxEntries = Math.max(10, Math.floor(maxEntries));
+    this.entries = new BoundedTtlMap<string, true>({
+      maxEntries: Math.max(10, Math.floor(maxEntries)),
+      cleanupIntervalMs: 60_000,
+    });
   }
 
   get size(): number {
@@ -274,38 +291,15 @@ export class BoundedRevocationList {
 
   revoke(jti: string, expiresAtMs: number, nowMs = Date.now()): void {
     if (!jti || expiresAtMs <= nowMs) return;
-    if (this.entries.has(jti)) {
-      this.entries.delete(jti);
-    } else if (this.entries.size >= this.maxEntries) {
-      this.prune(nowMs);
-      while (this.entries.size >= this.maxEntries) {
-        const oldestKey = this.entries.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.entries.delete(oldestKey);
-      }
-    }
-    this.entries.set(jti, expiresAtMs);
+    this.entries.set(jti, true, expiresAtMs - nowMs, nowMs);
   }
 
   isRevoked(jti: string, nowMs = Date.now()): boolean {
-    const exp = this.entries.get(jti);
-    if (exp === undefined) return false;
-    if (exp <= nowMs) {
-      this.entries.delete(jti);
-      return false;
-    }
-    return true;
+    return this.entries.has(jti, nowMs);
   }
 
   prune(nowMs = Date.now()): number {
-    let removed = 0;
-    for (const [k, exp] of this.entries) {
-      if (exp <= nowMs) {
-        this.entries.delete(k);
-        removed++;
-      }
-    }
-    return removed;
+    return this.entries.prune(nowMs);
   }
 }
 
@@ -518,10 +512,11 @@ export async function seedDemoUserFromEnv(
   try {
     const existing = await store.findByEmail(email);
     if (existing) return false;
+    const passwordHash = await hashPassword(password);
     await store.create({
       email,
       name: (env.DEMO_USER_NAME || 'Evaluator').trim().slice(0, 80) || 'Evaluator',
-      passwordHash: hashPassword(password),
+      passwordHash,
     });
     return true;
   } catch (err) {

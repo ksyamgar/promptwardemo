@@ -222,7 +222,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return;
       }
 
-      const passwordHash = hashPassword(parsed.data.password);
+      const passwordHash = await hashPassword(parsed.data.password);
       const created = await userStore.create({
         email,
         name: parsed.data.name ?? (email.split('@')[0] || 'User'),
@@ -281,7 +281,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       const user = await userStore.findByEmail(email);
       if (!user) {
-        verifyAgainstDummy(parsed.data.password);
+        await verifyAgainstDummy(parsed.data.password);
         res.status(401).json({
           error: 'Invalid email or password.',
           code: 'INVALID_CREDENTIALS',
@@ -289,7 +289,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return;
       }
 
-      if (!verifyPassword(parsed.data.password, user.passwordHash)) {
+      if (!(await verifyPassword(parsed.data.password, user.passwordHash))) {
         res.status(401).json({
           error: 'Invalid email or password.',
           code: 'INVALID_CREDENTIALS',

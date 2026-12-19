@@ -62,8 +62,8 @@ async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Pr
   return payload as T;
 }
 
-export async function getSessionMe(): Promise<AuthUser | null> {
-  const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
+export async function getSessionMe(signal?: AbortSignal): Promise<AuthUser | null> {
+  const res = await fetch('/api/auth/session', { credentials: 'same-origin', signal });
   if (!res.ok) {
     throw new ApiError(`Unable to verify session (${res.status}).`, res.status);
   }

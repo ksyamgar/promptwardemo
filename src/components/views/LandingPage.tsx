@@ -127,6 +127,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-400 focus:text-[#0B0D12] focus:text-xs focus:font-semibold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Top Bar */}
       <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#0B0D12]/85 backdrop-blur-xl">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
@@ -179,7 +186,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </header>
 
       {/* Main Landing Content */}
-      <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-14">
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-14 focus:outline-none">
         {/* Hero Section */}
         <section
           aria-labelledby="hero-heading"
@@ -284,7 +291,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         : 'bg-white/[0.03] text-gray-300 hover:text-white border-white/10 hover:border-white/25'
                     }`}
                   >
-                    {preset.chipLabel}
+                    {preset.id === 'hi' ? (
+                      <>
+                        Say Hi <span aria-hidden="true">👋</span>
+                      </>
+                    ) : (
+                      preset.chipLabel
+                    )}
                   </button>
                 );
               })}
@@ -305,39 +318,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 list-none p-0 m-0">
             {WORKFLOW_STEPS.map((item, idx) => {
               const active = idx === activeStepIdx;
               return (
-                <button
-                  key={item.step}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setActiveStepIdx(idx)}
-                  className={`text-left darpan-card rounded-2xl p-4 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                    active
-                      ? 'border-emerald-400/45 bg-emerald-500/[0.06]'
-                      : 'border-white/[0.08] hover:border-white/20'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span
-                      className={`font-mono text-xs font-bold px-2 py-0.5 rounded-full border ${
-                        active
-                          ? 'bg-emerald-400/20 text-emerald-300 border-emerald-400/35'
-                          : 'bg-white/[0.04] text-gray-400 border-white/10'
-                      }`}
-                    >
-                      {item.step}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold text-gray-100 leading-snug">
-                    {item.title}
-                  </h3>
-                </button>
+                <li key={item.step}>
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setActiveStepIdx(idx)}
+                    className={`w-full h-full text-left darpan-card rounded-2xl p-4 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                      active
+                        ? 'border-emerald-400/45 bg-emerald-500/[0.06]'
+                        : 'border-white/[0.08] hover:border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span
+                        className={`font-mono text-xs font-bold px-2 py-0.5 rounded-full border ${
+                          active
+                            ? 'bg-emerald-400/20 text-emerald-300 border-emerald-400/35'
+                            : 'bg-white/[0.04] text-gray-400 border-white/10'
+                        }`}
+                      >
+                        {item.step}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-gray-100 leading-snug">
+                      {item.title}
+                    </h3>
+                  </button>
+                </li>
               );
             })}
-          </div>
+          </ol>
 
           <div
             aria-live="polite"
@@ -388,7 +402,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Year-in-Review Analyst powered by Google Gemini.
             </span>
           </div>
-          <p className="text-center sm:text-right text-gray-500">
+          <p className="text-center sm:text-right text-gray-400">
             Sign in required to run Gemini AI analysis on your private workspace.
           </p>
         </div>

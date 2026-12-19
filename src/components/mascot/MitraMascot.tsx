@@ -185,8 +185,7 @@ export const MitraMascot: React.FC<MitraMascotProps> = ({
       <svg
         viewBox="0 0 120 120"
         className={`w-full h-full drop-shadow-2xl ${floatCls} ${reacting && !motionDisabled ? 'mitra-reacting' : ''}`}
-        role="img"
-        aria-label={`Mitra looking ${displayMood.replace('_', ' ')}`}
+        aria-hidden="true"
       >
         <defs>
           <radialGradient id={bodyGradId} cx="36%" cy="26%" r="74%">

@@ -165,16 +165,16 @@ function makeTestApp(overrides: Parameters<typeof createApp>[0] = {}) {
 }
 
 describe('auth & security hardening', () => {
-  it('hashes passwords with unique random scrypt salts and verifies with timingSafeEqual', () => {
-    const h1 = hashPassword(TEST_PASSWORD);
-    const h2 = hashPassword(TEST_PASSWORD);
+  it('hashes passwords asynchronously with unique random scrypt salts and verifies with timingSafeEqual', async () => {
+    const h1 = await hashPassword(TEST_PASSWORD);
+    const h2 = await hashPassword(TEST_PASSWORD);
 
     expect(h1).not.toBe(h2);
     expect(h1.startsWith('scrypt$')).toBe(true);
-    expect(verifyPassword(TEST_PASSWORD, h1)).toBe(true);
-    expect(verifyPassword(TEST_PASSWORD, h2)).toBe(true);
-    expect(verifyPassword(OTHER_PASSWORD, h1)).toBe(false);
-    expect(verifyPassword(TEST_PASSWORD, 'invalid-hash')).toBe(false);
+    expect(await verifyPassword(TEST_PASSWORD, h1)).toBe(true);
+    expect(await verifyPassword(TEST_PASSWORD, h2)).toBe(true);
+    expect(await verifyPassword(OTHER_PASSWORD, h1)).toBe(false);
+    expect(await verifyPassword(TEST_PASSWORD, 'invalid-hash')).toBe(false);
   });
 
   it('requires strong SESSION_SECRET in production and uses CSPRNG ephemeral secret in dev/test', () => {
