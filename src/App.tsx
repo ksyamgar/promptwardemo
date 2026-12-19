@@ -1,0 +1,422 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { NavHeader } from './components/layout/NavHeader';
+import { MitraMascot } from './components/mascot/MitraMascot';
+import { EvidenceDrawer } from './components/insights/EvidenceDrawer';
+import { DataStudio } from './components/views/DataStudio';
+import { ReviewDashboard } from './components/views/ReviewDashboard';
+import { AskYear } from './components/views/AskYear';
+import { NextYearPlanner } from './components/views/NextYearPlanner';
+import { StoryBuilder } from './components/views/StoryBuilder';
+import { runAnalyzeApi, runChallengeApi } from './lib/api';
+import { buildMonthSummaryLines, computeDataQuality, computeYearStats } from './lib/analytics/stats';
+import { loadPersonalSampleDataset, loadTeamSampleDataset } from './lib/sampleData';
+import { clearWorkspace, loadWorkspace, saveWorkspace } from './lib/storage';
+import type {
+  AnalysisResponse,
+  AppMode,
+  AppTab,
+  AskMessage,
+  GoalItem,
+  InsightItem,
+  MitraMood,
+  SourceFileMeta,
+  YearRecord,
+} from './types/records';
+
+const TAB_TO_PATH: Record<AppTab, string> = {
+  upload: '/upload',
+  dashboard: '/dashboard',
+  ask: '/ask',
+  plan: '/plan',
+  story: '/story',
+};
+
+function pathToTab(pathname: string): AppTab {
+  if (pathname.startsWith('/dashboard')) return 'dashboard';
+  if (pathname.startsWith('/ask')) return 'ask';
+  if (pathname.startsWith('/plan')) return 'plan';
+  if (pathname.startsWith('/story')) return 'story';
+  return 'upload';
+}
+
+export const App: React.FC = () => {
+  const [mode, setMode] = useState<AppMode>('personal');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => pathToTab(window.location.pathname));
+  const [records, setRecords] = useState<YearRecord[]>([]);
+  const [files, setFiles] = useState<SourceFileMeta[]>([]);
+  const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [askHistory, setAskHistory] = useState<AskMessage[]>([]);
+  const [goals, setGoals] = useState<GoalItem[]>([]);
+  const [hydrated, setHydrated] = useState(false);
+
+  const [analyzing, setAnalyzing] = useState(false);
+  const [aiThinking, setAiThinking] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [inspectedRecordId, setInspectedRecordId] = useState<string | null>(null);
+
+  const [mitraHidden, setMitraHidden] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [recentPrivacyAction, setRecentPrivacyAction] = useState(false);
+
+  // Sync browser back/forward navigation
+  useEffect(() => {
+    const onPop = () => setActiveTab(pathToTab(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigateTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    const targetPath = TAB_TO_PATH[tab];
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+  };
+
+  // Load persisted IndexedDB workspace on boot
+  useEffect(() => {
+    let active = true;
+    void loadWorkspace().then((snap) => {
+      if (!active) return;
+      if (snap) {
+        setMode(snap.mode);
+        setRecords(snap.records);
+        setFiles(snap.files);
+        setAnalysis(snap.analysis);
+        setAskHistory(snap.askHistory);
+        setGoals(snap.goals);
+      }
+      setHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist workspace to IndexedDB on change
+  useEffect(() => {
+    if (!hydrated) return;
+    void saveWorkspace({
+      mode,
+      records,
+      files,
+      analysis,
+      askHistory,
+      goals,
+      updatedAt: new Date().toISOString(),
+    });
+  }, [hydrated, mode, records, files, analysis, askHistory, goals]);
+
+  const quality = useMemo(() => computeDataQuality(records), [records]);
+  const stats = useMemo(() => computeYearStats(records), [records]);
+
+  const inspectedRecord = useMemo(
+    () => (inspectedRecordId ? records.find((r) => r.id === inspectedRecordId) ?? null : null),
+    [inspectedRecordId, records]
+  );
+
+  // Dynamic Mitra mood & callout derived from REAL state
+  const mitraState = useMemo((): { mood: MitraMood; callout: string } => {
+    if (analyzing || aiThinking) {
+      return {
+        mood: 'thinking',
+        callout: `Cross-checking ${stats.nonPrivateCount} non-private records for grounded patterns (${stats.privateCount} private kept out)…`,
+      };
+    }
+    if (recentPrivacyAction) {
+      return {
+        mood: 'privacy_shield',
+        callout: `Masked! ${stats.privateCount} private record${stats.privateCount === 1 ? '' : 's'} stay strictly out of Gemini API calls and your Shareable Story.`,
+      };
+    }
+    if (records.length === 0) {
+      return {
+        mood: 'curious',
+        callout: `Drop your ${stats.year} CSV, ICS calendar, journal notes, or PDF — I'll mirror the truth with clickable proof.`,
+      };
+    }
+    if (activeTab === 'plan') {
+      return {
+        mood: 'planning',
+        callout: `Turning ${analysis?.insights.length ?? 0} verified insights into realistic Q1–Q4 actions for ${stats.year + 1}.`,
+      };
+    }
+    if (activeTab === 'story') {
+      return {
+        mood: 'privacy_shield',
+        callout: `Privacy check active: ${stats.privateCount} excluded item${stats.privateCount === 1 ? '' : 's'} stripped from your printable wrap.`,
+      };
+    }
+    if (stats.coverageGaps.length > 0 && (activeTab === 'dashboard' || activeTab === 'ask')) {
+      if (aiError) {
+        return {
+          mood: 'honest_alert',
+          callout: `Gemini hit a snag, so I won't fake insights. Your ${stats.nonPrivateCount} parsed stats remain accurate.`,
+        };
+      }
+      if (analysis && analysis.insights.some((i) => i.confidence === 'low' || i.confidence === 'insufficient')) {
+        return {
+          mood: 'honest_alert',
+          callout: `Thin evidence flagged in ${stats.coverageGaps.length} month${stats.coverageGaps.length === 1 ? '' : 's'} — I won't guess beyond your records.`,
+        };
+      }
+    }
+    if (analysis && analysis.insights.length > 0) {
+      return {
+        mood: 'celebrating',
+        callout: `Peak momentum spotted in ${stats.peakMonth?.label ?? 'your logs'}! Click any citation pill to inspect proof or challenge a conclusion.`,
+      };
+    }
+    return {
+      mood: 'curious',
+      callout: `${stats.nonPrivateCount} AI-eligible records ready (${stats.privateCount} private locked). Hit Analyze to run Gemini reasoning.`,
+    };
+  }, [activeTab, aiError, aiThinking, analysis, analyzing, recentPrivacyAction, records.length, stats]);
+
+  const flashPrivacyShield = () => {
+    setRecentPrivacyAction(true);
+    window.setTimeout(() => setRecentPrivacyAction(false), 3800);
+  };
+
+  const handleAddParsedBatch = (newRecords: YearRecord[], meta: SourceFileMeta) => {
+    setRecords((prev) => [...prev, ...newRecords]);
+    setFiles((prev) => [...prev, meta]);
+    setAiError(null);
+  };
+
+  const handleLoadSample = (sampleMode: AppMode) => {
+    const dataset = sampleMode === 'team' ? loadTeamSampleDataset() : loadPersonalSampleDataset();
+    setMode(sampleMode);
+    setRecords(dataset.records);
+    setFiles(dataset.files);
+    setAnalysis(null);
+    setAskHistory([]);
+    setGoals([]);
+    setAiError(null);
+    flashPrivacyShield();
+  };
+
+  const handleToggleRecordExclude = (recordId: string) => {
+    setRecords((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, excluded: !r.excluded } : r))
+    );
+    flashPrivacyShield();
+  };
+
+  const handleToggleFileExclude = (fileName: string) => {
+    setFiles((prev) => {
+      const target = prev.find((f) => f.name === fileName);
+      if (!target) return prev;
+      const nextExcluded = !target.excluded;
+      setRecords((recs) =>
+        recs.map((r) => (r.sourceFile === fileName ? { ...r, excluded: nextExcluded } : r))
+      );
+      return prev.map((f) => (f.name === fileName ? { ...f, excluded: nextExcluded } : f));
+    });
+    flashPrivacyShield();
+  };
+
+  const handleDeleteAll = () => {
+    setRecords([]);
+    setFiles([]);
+    setAnalysis(null);
+    setAskHistory([]);
+    setGoals([]);
+    setAiError(null);
+    void clearWorkspace();
+  };
+
+  const handleRunAnalysis = async () => {
+    if (stats.nonPrivateCount === 0) return;
+    setAnalyzing(true);
+    setAiError(null);
+    navigateTab('dashboard');
+
+    try {
+      const statsSummary = [
+        `Year: ${stats.year} | Mode: ${mode}`,
+        `Total records: ${stats.totalRecords} | Non-private sent: ${stats.nonPrivateCount} | Private excluded: ${stats.privateCount}`,
+        `Active days: ${stats.activeDays} | Total hours: ${stats.totalHours} | Total amount: ${stats.totalAmount}`,
+        `Peak month: ${stats.peakMonth ? `${stats.peakMonth.label} (${stats.peakMonth.total})` : 'none'}`,
+        `Heaviest friction month: ${stats.heaviestFrictionMonth ? `${stats.heaviestFrictionMonth.label} (${stats.heaviestFrictionMonth.frictionCount})` : 'none'}`,
+        `Turning points: ${stats.turningPoints.map((tp) => tp.note).join(' ') || 'none'}`,
+        'Monthly breakdown:',
+        buildMonthSummaryLines(stats),
+      ].join('\n');
+
+      const res = await runAnalyzeApi({
+        mode,
+        year: stats.year,
+        statsSummary,
+        coverageGaps: stats.coverageGaps,
+        excludedCount: stats.privateCount,
+        allRecords: records,
+      });
+
+      setAnalysis(res);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Unable to reach Gemini API.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleChallengeInsight = async (insight: InsightItem, userChallenge: string) => {
+    setAiThinking(true);
+    try {
+      const res = await runChallengeApi({
+        mode,
+        year: stats.year,
+        insight,
+        userChallenge,
+        allRecords: records,
+      });
+
+      setAnalysis((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          insights: prev.insights.map((item) => {
+            if (item.id !== insight.id) return item;
+            const nextVersion = item.version + 1;
+            return {
+              ...item,
+              title: res.updatedTitle,
+              summary: res.updatedSummary,
+              evidenceIds: res.evidenceIds,
+              invalidIdsStripped: res.invalidIdsStripped,
+              confidence: res.confidence,
+              limitation: res.limitation,
+              version: nextVersion,
+              revisions: [
+                ...item.revisions,
+                {
+                  version: nextVersion,
+                  userChallenge,
+                  verdict: res.verdict,
+                  previousTitle: item.title,
+                  previousSummary: item.summary,
+                  reasoning: res.reasoning,
+                  updatedAt: new Date().toISOString(),
+                  evidenceIds: res.evidenceIds,
+                },
+              ],
+            };
+          }),
+        };
+      });
+    } finally {
+      setAiThinking(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <NavHeader
+        mode={mode}
+        activeTab={activeTab}
+        year={stats.year}
+        privateCount={stats.privateCount}
+        mitraHidden={mitraHidden}
+        onModeChange={setMode}
+        onTabChange={navigateTab}
+        onToggleMitra={() => setMitraHidden((v) => !v)}
+      />
+
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-5 py-5 space-y-5">
+        {/* Companion Mascot (hidden on print) */}
+        <div className="no-print">
+          <MitraMascot
+            mood={mitraState.mood}
+            callout={mitraState.callout}
+            hidden={mitraHidden}
+            reduceMotion={reduceMotion}
+            onToggleHidden={() => setMitraHidden((v) => !v)}
+            onToggleReduceMotion={() => setReduceMotion((v) => !v)}
+            compact={activeTab !== 'upload'}
+          />
+        </div>
+
+        {/* Active View */}
+        {activeTab === 'upload' && (
+          <DataStudio
+            mode={mode}
+            records={records}
+            files={files}
+            quality={quality}
+            analyzing={analyzing}
+            onAddParsedBatch={handleAddParsedBatch}
+            onLoadSample={handleLoadSample}
+            onToggleRecordExclude={handleToggleRecordExclude}
+            onToggleFileExclude={handleToggleFileExclude}
+            onDeleteAll={handleDeleteAll}
+            onRunAnalysis={() => void handleRunAnalysis()}
+            onInspectRecord={setInspectedRecordId}
+          />
+        )}
+
+        {activeTab === 'dashboard' && (
+          <ReviewDashboard
+            stats={stats}
+            analysis={analysis}
+            analyzing={analyzing}
+            aiError={aiError}
+            onRunAnalysis={() => void handleRunAnalysis()}
+            onGoToStudio={() => navigateTab('upload')}
+            onInspectRecord={setInspectedRecordId}
+            onChallenge={handleChallengeInsight}
+          />
+        )}
+
+        {activeTab === 'ask' && (
+          <AskYear
+            mode={mode}
+            year={stats.year}
+            records={records}
+            history={askHistory}
+            onAddMessage={(msg) => setAskHistory((prev) => [msg, ...prev])}
+            onInspectRecord={setInspectedRecordId}
+            onGoToStudio={() => navigateTab('upload')}
+            onThinkingChange={setAiThinking}
+          />
+        )}
+
+        {activeTab === 'plan' && (
+          <NextYearPlanner
+            mode={mode}
+            year={stats.year}
+            records={records}
+            analysis={analysis}
+            goals={goals}
+            onSetGoals={setGoals}
+            onInspectRecord={setInspectedRecordId}
+            onGoToReview={() => navigateTab('dashboard')}
+            onThinkingChange={setAiThinking}
+          />
+        )}
+
+        {activeTab === 'story' && (
+          <StoryBuilder
+            mode={mode}
+            records={records}
+            stats={stats}
+            analysis={analysis}
+            goals={goals}
+            onInspectRecord={setInspectedRecordId}
+          />
+        )}
+      </main>
+
+      <footer className="no-print border-t border-white/[0.06] py-4 px-5 text-center text-[11px] text-gray-500">
+        Darpan AI (दर्पण) — Local parsing · Server-side Google Gemini reasoning · Zero private data leaks ·{' '}
+        <span className="font-mono">Your year. Your evidence.</span>
+      </footer>
+
+      <EvidenceDrawer
+        record={inspectedRecord}
+        onClose={() => setInspectedRecordId(null)}
+        onToggleExclude={handleToggleRecordExclude}
+      />
+    </div>
+  );
+};

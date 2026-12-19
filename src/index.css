@@ -1,0 +1,195 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #0b0d12;
+  --bg-surface: #12161f;
+  --bg-elevated: #1a202c;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --accent-primary: #34d399;
+  --accent-ai: #38bdf8;
+  --accent-warn: #fbbf24;
+  --accent-risk: #fb7185;
+  --accent-private: #a78bfa;
+}
+
+@layer base {
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--bg-canvas);
+    background-image:
+      radial-gradient(ellipse 80% 45% at 20% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+      radial-gradient(ellipse 70% 40% at 85% -5%, rgba(52, 211, 153, 0.07), transparent 60%);
+    background-attachment: fixed;
+  }
+}
+
+.darpan-card {
+  background-color: rgba(18, 22, 31, 0.88);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(12px);
+}
+
+.darpan-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Mitra 3D SVG Mascot Animations ---- */
+@keyframes mitra-float {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(1.2deg);
+  }
+}
+
+@keyframes mitra-tilt {
+  0%, 100% {
+    transform: translateY(0px) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+
+@keyframes mitra-blink {
+  0%, 44%, 48%, 100% {
+    transform: scaleY(1);
+  }
+  46% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes mitra-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mitra-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+}
+
+.mitra-float {
+  animation: mitra-float 4.2s ease-in-out infinite;
+}
+
+.mitra-tilt {
+  animation: mitra-tilt 5s ease-in-out infinite;
+}
+
+.mitra-blink {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: mitra-blink 4.8s ease-in-out infinite;
+}
+
+.mitra-orbit {
+  transform-origin: 60px 60px;
+  animation: mitra-orbit 7s linear infinite;
+}
+
+.mitra-pulse {
+  transform-origin: 60px 60px;
+  animation: mitra-pulse 3.2s ease-in-out infinite;
+}
+
+.reduce-motion .mitra-float,
+.reduce-motion .mitra-tilt,
+.reduce-motion .mitra-blink,
+.reduce-motion .mitra-orbit,
+.reduce-motion .mitra-pulse {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mitra-float,
+  .mitra-tilt,
+  .mitra-blink,
+  .mitra-orbit,
+  .mitra-pulse {
+    animation: none !important;
+  }
+}
+
+/* Smooth scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0b0d12;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* ---- Clean Light-Mode Editorial Print Styles for /story ---- */
+@media print {
+  @page {
+    margin: 16mm;
+    size: A4 portrait;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #111827 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-surface {
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: 1px solid #d1d5db !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .print-muted {
+    color: #4b5563 !important;
+  }
+
+  .print-accent {
+    color: #047857 !important;
+  }
+
+  .print-break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
