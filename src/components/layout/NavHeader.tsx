@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AuthUser } from '../../lib/api';
 import type { AppMode, AppTab } from '../../types/records';
+import { DarpanLogo } from './DarpanLogo';
 
 interface NavHeaderProps {
   mode: AppMode;
@@ -55,9 +56,7 @@ export const NavHeader: React.FC<NavHeaderProps> = ({
             onClick={() => onTabChange('dashboard')}
             className="flex items-center gap-2.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-xl pr-1"
           >
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400/25 via-sky-400/20 to-violet-400/20 border border-emerald-400/35 flex items-center justify-center shadow-inner">
-              <span className="text-emerald-300 font-bold text-sm" aria-hidden="true">द</span>
-            </div>
+            <DarpanLogo className="w-8 h-8 transition-transform group-hover:scale-105" />
             <div className="text-left leading-tight hidden sm:block">
               <div className="text-sm font-bold tracking-tight text-gray-100">
                 Darpan <span className="text-emerald-400">AI</span>

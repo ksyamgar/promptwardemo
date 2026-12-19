@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
 import { MitraMascot } from '../mascot/MitraMascot';
+import { DarpanLogo } from '../layout/DarpanLogo';
 import { loginApi, registerApi, type AuthUser } from '../../lib/api';
 
 interface AuthGateProps {
@@ -81,11 +82,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
         {/* Brand Header */}
         <header className="text-center space-y-2">
           <div className="inline-flex items-center gap-2.5 justify-center">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-400/25 via-sky-400/20 to-violet-400/20 border border-emerald-400/35 flex items-center justify-center shadow-inner">
-              <span className="text-emerald-300 font-bold text-base" aria-hidden="true">
-                द
-              </span>
-            </div>
+            <DarpanLogo className="w-11 h-11" />
             <div className="text-left leading-tight">
               <div className="text-xl font-bold tracking-tight text-gray-100">
                 Darpan <span className="text-emerald-400">AI</span>
