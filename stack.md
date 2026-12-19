@@ -20,8 +20,11 @@
 ```text
 darpan-ai/
 ├── server/
-│   ├── index.ts                # Express server (0.0.0.0:$PORT), static dist/, rate limiter, API routes
-│   ├── gemini.ts               # @google/genai client wrapper (Interactions / structured JSON)
+│   ├── app.ts                  # Express createApp() factory (security headers, Cache-Control, routes)
+│   ├── index.ts                # Port-binding entrypoint (0.0.0.0:$PORT)
+│   ├── rateLimiter.ts          # RateLimitStore (BoundedMemory LRU + optional Upstash REST)
+│   ├── cache.ts                # Bounded TTL SHA-256 cache for /api/analyze
+│   ├── gemini.ts               # @google/genai client wrapper (structured JSON)
 │   ├── prompts.ts              # Strict anti-hallucination & prompt-injection-safe prompts
 │   ├── schemas.ts              # Zod request & response schemas
 │   └── validateEvidence.ts     # Strips/flags fabricated record IDs & thin evidence
@@ -33,7 +36,7 @@ darpan-ai/
 │   ├── lib/
 │   │   ├── parsers/            # csvParser.ts, icsParser.ts, txtParser.ts, pdfParser.ts, normalize.ts
 │   │   ├── analytics/          # stats.ts (deterministic monthly counts, sums, coverage gaps)
-│   │   ├── retrieval.ts        # Keyword-ranked top-40 evidence retriever for Ask Your Year
+│   │   ├── retrieval.ts        # Okapi BM25 + stemming + date/quarter-range retriever (top 40)
 │   │   ├── privacy.ts          # Strips excluded/private records before API & Story export
 │   │   ├── storage.ts          # IndexedDB workspace save/load/clear
 │   │   └── sampleData.ts       # Clearly labeled sample CSV/TXT strings (still run thru real pipeline!)
@@ -45,10 +48,13 @@ darpan-ai/
 │   │   ├── layout/NavHeader.tsx
 │   │   └── views/              # DataStudio, ReviewDashboard, AskYear, NextYearPlanner, StoryBuilder
 ├── tests/
-│   ├── parsers.test.ts         # CSV, ICS, TXT & bad-date handling
+│   ├── parsers.test.ts         # CSV, ICS, TXT, bad-date & multi-column PDF layout handling
 │   ├── analytics.test.ts       # Deterministic counts & coverage gaps
 │   ├── evidence.test.ts        # Fabricated ID stripping & thin-evidence downgrade
-│   └── privacy.test.ts         # Private record exclusion before API & story output
+│   ├── privacy.test.ts         # Private record exclusion before API & story output
+│   ├── retrieval.test.ts       # BM25 ranking, stemming & date-range filtering
+│   ├── rateLimiter.test.ts     # TTL reset, LRU maxEntries eviction & Upstash REST store
+│   └── api.test.ts             # Express createApp() integration, Zod 400, 429, 503 & escaping
 ├── Dockerfile                  # Lightweight multi-stage node:22-alpine build
 ├── .gitignore
 ├── .env.example
@@ -56,3 +62,11 @@ darpan-ai/
 ├── vite.config.ts
 ├── tsconfig.json
 └── README.md
+
+## 3. Cloud Run Scalability: Single-Instance vs Distributed Rate Limiting
+| Strategy | When to Use | Pros | Trade-Offs |
+| :--- | :--- | :--- | :--- |
+| **`BoundedMemoryRateLimitStore`** (default) | Single-instance demos (`--max-instances=1`), local dev | Zero latency, zero external secrets, capped `maxEntries` LRU eviction + automatic TTL cleanup prevents leaks | Per-container state only; resets on cold start; under horizontal autoscaling effective limit scales with instance count (*N × limit*) |
+| **`UpstashRestRateLimitStore`** (env-gated) | Multi-instance production Cloud Run | Global cross-instance consistency via atomic Redis `INCR`+`PEXPIRE` pipeline over native `fetch` (no Redis SDK bloat); automatic local fallback if Redis blips | Adds ~10–40 ms HTTPS round-trip per API call and requires `RATE_LIMIT_REDIS_URL` + `RATE_LIMIT_REDIS_TOKEN` |
+
+To pair with rate limiting, `/api/analyze` uses a bounded TTL SHA-256 cache (`server/cache.ts`, `X-Darpan-Cache: HIT|MISS`) over sanitized post-exclusion payloads, static hashed assets emit `Cache-Control: public, max-age=31536000, immutable`, `/api/*` emits `Cache-Control: no-store`, and frontend AI triggers enforce `AbortController` + synchronous in-flight guards to prevent duplicate Gemini calls.

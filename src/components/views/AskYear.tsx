@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, MessageSquareText, RefreshCw, Send, Sparkles } from 'lucide-react';
-import { runAskApi } from '../../lib/api';
+import { isAbortError, runAskApi } from '../../lib/api';
 import { retrieveRelevantRecords } from '../../lib/retrieval';
 import type { AppMode, AskMessage, YearRecord } from '../../types/records';
 
@@ -42,14 +42,27 @@ export const AskYear: React.FC<AskYearProps> = ({
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
 
   const nonPrivateCount = records.filter((r) => !r.excluded).length;
   const starterChips = mode === 'team' ? TEAM_PROMPTS : PERSONAL_PROMPTS;
 
   const submitQuestion = async (rawQ: string) => {
     const q = rawQ.trim();
-    if (q.length < 3 || nonPrivateCount === 0) return;
+    if (q.length < 3 || nonPrivateCount === 0 || inFlightRef.current) return;
 
+    inFlightRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     onThinkingChange(true);
@@ -62,8 +75,10 @@ export const AskYear: React.FC<AskYearProps> = ({
         question: q,
         sliceSummary: retrieval.sliceSummary,
         retrievedRecords: retrieval.records,
+        signal: controller.signal,
       });
 
+      if (controller.signal.aborted) return;
       onAddMessage({
         id: `ask_${Date.now()}`,
         question: q,
@@ -79,10 +94,15 @@ export const AskYear: React.FC<AskYearProps> = ({
       });
       setQuestion('');
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof Error ? err.message : 'Failed to query Gemini. Please retry.');
     } finally {
-      setLoading(false);
-      onThinkingChange(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        setLoading(false);
+        onThinkingChange(false);
+      }
     }
   };
 
@@ -112,7 +132,7 @@ export const AskYear: React.FC<AskYearProps> = ({
           Ask Your Year
         </h1>
         <p className="text-sm text-gray-400 mt-1">
-          Keyword-ranked retrieval selects up to 40 non-private records and slice stats, then real Gemini answers with verified citation pills.
+          BM25-ranked retrieval with date-range detection selects up to 40 non-private records and slice stats, then real Gemini answers with verified citation pills.
         </p>
       </div>
 

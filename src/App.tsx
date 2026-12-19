@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavHeader } from './components/layout/NavHeader';
 import { MitraMascot } from './components/mascot/MitraMascot';
 import { EvidenceDrawer } from './components/insights/EvidenceDrawer';
@@ -7,7 +7,7 @@ import { ReviewDashboard } from './components/views/ReviewDashboard';
 import { AskYear } from './components/views/AskYear';
 import { NextYearPlanner } from './components/views/NextYearPlanner';
 import { StoryBuilder } from './components/views/StoryBuilder';
-import { runAnalyzeApi, runChallengeApi } from './lib/api';
+import { isAbortError, runAnalyzeApi, runChallengeApi } from './lib/api';
 import { buildMonthSummaryLines, computeDataQuality, computeYearStats } from './lib/analytics/stats';
 import { loadPersonalSampleDataset, loadTeamSampleDataset } from './lib/sampleData';
 import { clearWorkspace, loadWorkspace, saveWorkspace } from './lib/storage';
@@ -57,6 +57,27 @@ export const App: React.FC = () => {
   const [mitraHidden, setMitraHidden] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [recentPrivacyAction, setRecentPrivacyAction] = useState(false);
+
+  // Synchronous in-flight guards + AbortControllers to avoid duplicate Gemini calls
+  const analyzeAbortRef = useRef<AbortController | null>(null);
+  const analyzeInFlightRef = useRef(false);
+  const challengeAbortRef = useRef<AbortController | null>(null);
+  const challengeInFlightRef = useRef(false);
+
+  const abortActiveRequests = () => {
+    analyzeAbortRef.current?.abort();
+    analyzeAbortRef.current = null;
+    analyzeInFlightRef.current = false;
+    challengeAbortRef.current?.abort();
+    challengeAbortRef.current = null;
+    challengeInFlightRef.current = false;
+  };
+
+  useEffect(() => {
+    return () => {
+      abortActiveRequests();
+    };
+  }, []);
 
   // Sync browser back/forward navigation
   useEffect(() => {
@@ -185,6 +206,9 @@ export const App: React.FC = () => {
   };
 
   const handleLoadSample = (sampleMode: AppMode) => {
+    abortActiveRequests();
+    setAnalyzing(false);
+    setAiThinking(false);
     const dataset = sampleMode === 'team' ? loadTeamSampleDataset() : loadPersonalSampleDataset();
     setMode(sampleMode);
     setRecords(dataset.records);
@@ -217,6 +241,9 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteAll = () => {
+    abortActiveRequests();
+    setAnalyzing(false);
+    setAiThinking(false);
     setRecords([]);
     setFiles([]);
     setAnalysis(null);
@@ -227,7 +254,10 @@ export const App: React.FC = () => {
   };
 
   const handleRunAnalysis = async () => {
-    if (stats.nonPrivateCount === 0) return;
+    if (stats.nonPrivateCount === 0 || analyzeInFlightRef.current) return;
+    analyzeInFlightRef.current = true;
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
     setAnalyzing(true);
     setAiError(null);
     navigateTab('dashboard');
@@ -251,17 +281,28 @@ export const App: React.FC = () => {
         coverageGaps: stats.coverageGaps,
         excludedCount: stats.privateCount,
         allRecords: records,
+        signal: controller.signal,
       });
 
+      if (controller.signal.aborted) return;
       setAnalysis(res);
     } catch (err) {
+      if (isAbortError(err)) return;
       setAiError(err instanceof Error ? err.message : 'Unable to reach Gemini API.');
     } finally {
-      setAnalyzing(false);
+      if (analyzeAbortRef.current === controller) {
+        analyzeAbortRef.current = null;
+        analyzeInFlightRef.current = false;
+        setAnalyzing(false);
+      }
     }
   };
 
   const handleChallengeInsight = async (insight: InsightItem, userChallenge: string) => {
+    if (challengeInFlightRef.current) return;
+    challengeInFlightRef.current = true;
+    const controller = new AbortController();
+    challengeAbortRef.current = controller;
     setAiThinking(true);
     try {
       const res = await runChallengeApi({
@@ -270,8 +311,10 @@ export const App: React.FC = () => {
         insight,
         userChallenge,
         allRecords: records,
+        signal: controller.signal,
       });
 
+      if (controller.signal.aborted) return;
       setAnalysis((prev) => {
         if (!prev) return prev;
         return {
@@ -305,8 +348,15 @@ export const App: React.FC = () => {
           }),
         };
       });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      throw err;
     } finally {
-      setAiThinking(false);
+      if (challengeAbortRef.current === controller) {
+        challengeAbortRef.current = null;
+        challengeInFlightRef.current = false;
+        setAiThinking(false);
+      }
     }
   };
 

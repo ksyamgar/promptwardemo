@@ -17,11 +17,19 @@ export interface HealthResponse {
   timestamp: string;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   });
 
   const payload = (await res.json().catch(() => ({}))) as { error?: string };
@@ -60,6 +68,7 @@ export async function runAnalyzeApi(params: {
   coverageGaps: number[];
   excludedCount: number;
   allRecords: YearRecord[];
+  signal?: AbortSignal;
 }): Promise<AnalysisResponse> {
   const publicRecords = filterPublicRecords(params.allRecords);
   // Send up to 120 most informative non-private records (prioritizing dated & rich items)
@@ -69,14 +78,18 @@ export async function runAnalyzeApi(params: {
     return scoreB - scoreA || (a.date ?? '').localeCompare(b.date ?? '');
   });
 
-  return postJson<AnalysisResponse>('/api/analyze', {
-    mode: params.mode,
-    year: params.year,
-    statsSummary: params.statsSummary,
-    coverageGaps: params.coverageGaps,
-    excludedCount: params.excludedCount,
-    records: sorted.slice(0, 120).map(serializeRecord),
-  });
+  return postJson<AnalysisResponse>(
+    '/api/analyze',
+    {
+      mode: params.mode,
+      year: params.year,
+      statsSummary: params.statsSummary,
+      coverageGaps: params.coverageGaps,
+      excludedCount: params.excludedCount,
+      records: sorted.slice(0, 120).map(serializeRecord),
+    },
+    params.signal
+  );
 }
 
 export async function runAskApi(params: {
@@ -85,6 +98,7 @@ export async function runAskApi(params: {
   question: string;
   sliceSummary: string;
   retrievedRecords: YearRecord[];
+  signal?: AbortSignal;
 }): Promise<{
   answer: string;
   evidenceIds: string[];
@@ -96,13 +110,17 @@ export async function runAskApi(params: {
   createdAt: string;
 }> {
   const publicSlice = filterPublicRecords(params.retrievedRecords).slice(0, 40);
-  return postJson('/api/ask', {
-    mode: params.mode,
-    year: params.year,
-    question: params.question,
-    sliceSummary: params.sliceSummary,
-    records: publicSlice.map(serializeRecord),
-  });
+  return postJson(
+    '/api/ask',
+    {
+      mode: params.mode,
+      year: params.year,
+      question: params.question,
+      sliceSummary: params.sliceSummary,
+      records: publicSlice.map(serializeRecord),
+    },
+    params.signal
+  );
 }
 
 export async function runChallengeApi(params: {
@@ -111,6 +129,7 @@ export async function runChallengeApi(params: {
   insight: InsightItem;
   userChallenge: string;
   allRecords: YearRecord[];
+  signal?: AbortSignal;
 }): Promise<ChallengeResponse> {
   const publicRecords = filterPublicRecords(params.allRecords);
   // Prioritize records cited in the insight + same related months
@@ -122,20 +141,24 @@ export async function runChallengeApi(params: {
     return sb - sa;
   });
 
-  return postJson<ChallengeResponse>('/api/challenge', {
-    mode: params.mode,
-    year: params.year,
-    insight: {
-      id: params.insight.id,
-      kind: params.insight.kind,
-      title: params.insight.title,
-      summary: params.insight.summary,
-      evidenceIds: params.insight.evidenceIds,
-      confidence: params.insight.confidence,
+  return postJson<ChallengeResponse>(
+    '/api/challenge',
+    {
+      mode: params.mode,
+      year: params.year,
+      insight: {
+        id: params.insight.id,
+        kind: params.insight.kind,
+        title: params.insight.title,
+        summary: params.insight.summary,
+        evidenceIds: params.insight.evidenceIds,
+        confidence: params.insight.confidence,
+      },
+      userChallenge: params.userChallenge,
+      records: prioritized.slice(0, 60).map(serializeRecord),
     },
-    userChallenge: params.userChallenge,
-    records: prioritized.slice(0, 60).map(serializeRecord),
-  });
+    params.signal
+  );
 }
 
 export async function runPlanApi(params: {
@@ -145,23 +168,28 @@ export async function runPlanApi(params: {
   priorities: string;
   insights: InsightItem[];
   allRecords: YearRecord[];
+  signal?: AbortSignal;
 }): Promise<PlanResponse> {
   const validRecordIds = filterPublicRecords(params.allRecords).slice(0, 200).map((r) => r.id);
-  return postJson<PlanResponse>('/api/plan', {
-    mode: params.mode,
-    year: params.year,
-    capacity: params.capacity,
-    priorities: params.priorities,
-    insights: params.insights.slice(0, 16).map((i) => ({
-      id: i.id,
-      kind: i.kind,
-      title: i.title,
-      summary: i.summary,
-      evidenceIds: i.evidenceIds,
-      confidence: i.confidence,
-    })),
-    validRecordIds,
-  });
+  return postJson<PlanResponse>(
+    '/api/plan',
+    {
+      mode: params.mode,
+      year: params.year,
+      capacity: params.capacity,
+      priorities: params.priorities,
+      insights: params.insights.slice(0, 16).map((i) => ({
+        id: i.id,
+        kind: i.kind,
+        title: i.title,
+        summary: i.summary,
+        evidenceIds: i.evidenceIds,
+        confidence: i.confidence,
+      })),
+      validRecordIds,
+    },
+    params.signal
+  );
 }
 
 export type { GoalItem };

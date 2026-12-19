@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarRange,
@@ -9,7 +9,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { runPlanApi } from '../../lib/api';
+import { isAbortError, runPlanApi } from '../../lib/api';
 import type {
   AnalysisResponse,
   AppMode,
@@ -54,9 +54,22 @@ export const NextYearPlanner: React.FC<NextYearPlannerProps> = ({
   const [newMetric, setNewMetric] = useState('');
   const [newTarget, setNewTarget] = useState('');
   const [newFirstAction, setNewFirstAction] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
 
   const handleGenerate = async () => {
-    if (!analysis || analysis.insights.length === 0) return;
+    if (!analysis || analysis.insights.length === 0 || inFlightRef.current) return;
+    inFlightRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setGenerating(true);
     setError(null);
     onThinkingChange(true);
@@ -68,14 +81,21 @@ export const NextYearPlanner: React.FC<NextYearPlannerProps> = ({
         priorities,
         insights: analysis.insights,
         allRecords: records,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       onSetGoals(res.goals);
       setPlanningNote(res.planningNote);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof Error ? err.message : 'Failed to generate Q1–Q4 plan.');
     } finally {
-      setGenerating(false);
-      onThinkingChange(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        setGenerating(false);
+        onThinkingChange(false);
+      }
     }
   };
 

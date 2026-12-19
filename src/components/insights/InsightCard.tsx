@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -70,6 +70,7 @@ export const InsightCard: React.FC<InsightCardProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const submittingRef = useRef(false);
 
   const meta = KIND_META[insight.kind];
   const Icon = meta.icon;
@@ -77,10 +78,12 @@ export const InsightCard: React.FC<InsightCardProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (challengeText.trim().length < 4) {
       setError('Add a short sentence explaining your perspective.');
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -91,6 +94,7 @@ export const InsightCard: React.FC<InsightCardProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Challenge failed. Please retry.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
