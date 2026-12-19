@@ -38,4 +38,4 @@ gcloud run deploy darpan-ai \
 
 ## Live Demo
 - Project ID: `promptwars-518007` (`asia-south1`)
-- Deployed URL: `[PENDING DEPLOY]`
+- Deployed URL: https://darpan-ai-483241206990.asia-south1.run.app
