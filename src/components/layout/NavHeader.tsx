@@ -4,10 +4,12 @@ import {
   CalendarRange,
   Compass,
   Lock,
+  LogOut,
   MessageSquareText,
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
+import type { AuthUser } from '../../lib/api';
 import type { AppMode, AppTab } from '../../types/records';
 
 interface NavHeaderProps {
@@ -16,9 +18,11 @@ interface NavHeaderProps {
   year: number;
   privateCount: number;
   mitraHidden: boolean;
+  user: AuthUser;
   onModeChange: (mode: AppMode) => void;
   onTabChange: (tab: AppTab) => void;
   onToggleMitra: () => void;
+  onSignOut: () => void;
 }
 
 const TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -35,9 +39,11 @@ export const NavHeader: React.FC<NavHeaderProps> = ({
   year,
   privateCount,
   mitraHidden,
+  user,
   onModeChange,
   onTabChange,
   onToggleMitra,
+  onSignOut,
 }) => {
   return (
     <header className="no-print sticky top-0 z-40 border-b border-white/[0.08] bg-[#0B0D12]/85 backdrop-blur-xl">
@@ -142,6 +148,17 @@ export const NavHeader: React.FC<NavHeaderProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="sr-only">Toggle Mitra mascot</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            title={`Sign out (${user.email})`}
+            aria-label={`Sign out ${user.email}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-gray-300 hover:text-rose-200 bg-white/[0.04] hover:bg-rose-500/15 border border-white/10 hover:border-rose-400/35 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+          >
+            <LogOut className="w-3 h-3" aria-hidden="true" />
+            <span className="hidden lg:inline">Sign Out</span>
           </button>
         </div>
       </div>

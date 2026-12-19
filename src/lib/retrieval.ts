@@ -314,6 +314,13 @@ interface IndexedDoc {
   dl: number;
 }
 
+export interface Bm25Index {
+  docs: IndexedDoc[];
+  df: Map<string, number>;
+  avgdl: number;
+  totalPublic: number;
+}
+
 function addWeightedTokens(target: Map<string, number>, text: string, weight: number): number {
   const tokens = tokenize(text);
   for (const token of tokens) {
@@ -323,17 +330,45 @@ function addWeightedTokens(target: Map<string, number>, text: string, weight: nu
 }
 
 /**
- * Computes field-weighted Okapi BM25 scores over the provided candidate records.
- * Exported directly so unit tests can inspect TF saturation, IDF, and length normalization.
+ * Compiles a reusable inverted BM25 index over non-private records.
+ * Cache this in `useMemo` per dataset version so Q&A queries avoid rebuilding it.
  */
-export function scoreBm25(
+export function buildBm25Index(allRecords: YearRecord[]): Bm25Index {
+  const publicRecords = filterPublicRecords(allRecords);
+  const docs: IndexedDoc[] = [];
+  const df = new Map<string, number>();
+  let totalLength = 0;
+
+  for (const rec of publicRecords) {
+    const tf = new Map<string, number>();
+    let dl = 0;
+    dl += addWeightedTokens(tf, rec.title, FIELD_WEIGHTS.title);
+    dl += addWeightedTokens(tf, rec.tags.join(' '), FIELD_WEIGHTS.tags);
+    dl += addWeightedTokens(tf, rec.category, FIELD_WEIGHTS.category);
+    dl += addWeightedTokens(tf, rec.content, FIELD_WEIGHTS.content);
+    dl += addWeightedTokens(tf, rec.sourceFile, FIELD_WEIGHTS.sourceFile);
+    totalLength += dl;
+
+    for (const term of tf.keys()) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+    docs.push({ rec, tf, dl });
+  }
+
+  const avgdl = docs.length > 0 && totalLength > 0 ? totalLength / docs.length : 1;
+  return { docs, df, avgdl, totalPublic: docs.length };
+}
+
+function scoreIndexedDocs(
   query: string,
-  candidates: YearRecord[],
+  docs: IndexedDoc[],
+  dfOverride: Map<string, number> | null,
+  avgdlOverride: number | null,
   options: { k1?: number; b?: number } = {}
 ): ScoredRecord[] {
   const k1 = options.k1 ?? BM25_K1;
   const b = options.b ?? BM25_B;
-  const N = candidates.length;
+  const N = docs.length;
   if (N === 0) return [];
 
   const qLower = query.toLowerCase();
@@ -344,30 +379,20 @@ export function scoreBm25(
   const wantsMoney = /(spend|spent|expense|cost|budget|money|finance|₹|\$|inr|usd)/.test(qLower);
   const wantsHealth = /(health|energy|gym|sleep|workout|run|rest|wellbeing|habit)/.test(qLower);
 
-  // Build weighted inverted statistics for the candidate corpus
-  const docs: IndexedDoc[] = [];
-  const df = new Map<string, number>();
-  let totalLength = 0;
+  let df = dfOverride;
+  let avgdl = avgdlOverride ?? 1;
 
-  for (const rec of candidates) {
-    const tf = new Map<string, number>();
-    let dl = 0;
-    dl += addWeightedTokens(tf, rec.title, FIELD_WEIGHTS.title);
-    dl += addWeightedTokens(tf, rec.tags.join(' '), FIELD_WEIGHTS.tags);
-    dl += addWeightedTokens(tf, rec.category, FIELD_WEIGHTS.category);
-    dl += addWeightedTokens(tf, rec.content, FIELD_WEIGHTS.content);
-    dl += addWeightedTokens(tf, rec.sourceFile, FIELD_WEIGHTS.sourceFile);
-    totalLength += dl;
-
-    for (const term of queryTerms) {
-      if (tf.has(term)) {
-        df.set(term, (df.get(term) ?? 0) + 1);
+  if (!df || avgdlOverride === null) {
+    df = new Map<string, number>();
+    let totalLength = 0;
+    for (const doc of docs) {
+      totalLength += doc.dl;
+      for (const term of queryTerms) {
+        if (doc.tf.has(term)) df.set(term, (df.get(term) ?? 0) + 1);
       }
     }
-    docs.push({ rec, tf, dl });
+    avgdl = totalLength > 0 ? totalLength / N : 1;
   }
-
-  const avgdl = totalLength > 0 ? totalLength / N : 1;
 
   // Precompute smoothed RSJ IDF for each unique query term
   const idfMap = new Map<string, number>();
@@ -414,34 +439,53 @@ export function scoreBm25(
 }
 
 /**
- * BM25-ranked evidence retriever capped at `maxRecords` (default 40),
- * strictly scoped to NON-PRIVATE records with automatic date-range filtering.
+ * Computes field-weighted Okapi BM25 scores over the provided candidate records.
+ * Exported directly so unit tests can inspect TF saturation, IDF, and length normalization.
  */
-export function retrieveRelevantRecords(
+export function scoreBm25(
+  query: string,
+  candidates: YearRecord[],
+  options: { k1?: number; b?: number } = {}
+): ScoredRecord[] {
+  const index = buildBm25Index(candidates);
+  return scoreIndexedDocs(query, index.docs, index.df, index.avgdl, options);
+}
+
+/**
+ * Queries a precompiled `Bm25Index` (cached via `useMemo`) with automatic
+ * month/quarter/ISO date-range filtering and slice stats.
+ */
+export function queryBm25Index(
+  index: Bm25Index,
   question: string,
-  allRecords: YearRecord[],
   maxRecords = 40
 ): RetrievalResult {
-  const publicRecords = filterPublicRecords(allRecords);
-  if (publicRecords.length === 0) {
+  if (index.totalPublic === 0) {
     return { records: [], sliceSummary: '0 non-private records available.' };
   }
 
   const dateFilter = extractDateFilter(question);
-  let candidates = publicRecords;
+  let candidateDocs = index.docs;
+  let useFullStats = true;
   let filterNote = '';
 
   if (dateFilter.hasConstraint) {
-    const inRange = publicRecords.filter((rec) => matchesDateFilter(rec, dateFilter));
+    const inRange = index.docs.filter((doc) => matchesDateFilter(doc.rec, dateFilter));
     if (inRange.length > 0) {
-      candidates = inRange;
+      candidateDocs = inRange;
+      useFullStats = false;
       filterNote = `Filter: ${dateFilter.label}`;
     } else {
       filterNote = `Filter: ${dateFilter.label} matched 0 records (showing closest context)`;
     }
   }
 
-  const scored = scoreBm25(question, candidates);
+  const scored = scoreIndexedDocs(
+    question,
+    candidateDocs,
+    useFullStats ? index.df : null,
+    useFullStats ? index.avgdl : null
+  );
   const selected = scored.slice(0, Math.min(maxRecords, scored.length)).map((s) => s.rec);
 
   const catCounts: Record<string, number> = {};
@@ -466,7 +510,7 @@ export function retrieveRelevantRecords(
   );
 
   const sliceSummary = [
-    `BM25 retrieved ${selected.length} of ${publicRecords.length} non-private records`,
+    `BM25 retrieved ${selected.length} of ${index.totalPublic} non-private records`,
     filterNote,
     monthNames.length ? `Months: ${monthNames.join(', ')}` : 'Months: undated',
     catSummary ? `Mix: ${catSummary}` : '',
@@ -477,4 +521,16 @@ export function retrieveRelevantRecords(
     .join(' · ');
 
   return { records: selected, sliceSummary, dateFilter };
+}
+
+/**
+ * BM25-ranked evidence retriever capped at `maxRecords` (default 40),
+ * strictly scoped to NON-PRIVATE records with automatic date-range filtering.
+ */
+export function retrieveRelevantRecords(
+  question: string,
+  allRecords: YearRecord[],
+  maxRecords = 40
+): RetrievalResult {
+  return queryBm25Index(buildBm25Index(allRecords), question, maxRecords);
 }

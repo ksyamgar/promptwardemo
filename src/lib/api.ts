@@ -9,12 +9,30 @@ import type {
 } from '../types/records';
 import { filterPublicRecords } from './privacy';
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+}
+
 export interface HealthResponse {
   ok: boolean;
   service: string;
   model: string;
   geminiConfigured: boolean;
   timestamp: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -27,16 +45,48 @@ export function isAbortError(err: unknown): boolean {
 async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   });
 
-  const payload = (await res.json().catch(() => ({}))) as { error?: string };
+  const payload = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
   if (!res.ok) {
-    throw new Error(payload.error || `Request failed with status ${res.status}`);
+    throw new ApiError(
+      payload.error || `Request failed with status ${res.status}`,
+      res.status,
+      payload.code
+    );
   }
   return payload as T;
+}
+
+export async function getSessionMe(): Promise<AuthUser | null> {
+  const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
+  if (!res.ok) {
+    throw new ApiError(`Unable to verify session (${res.status}).`, res.status);
+  }
+  const payload = (await res.json()) as { authenticated: boolean; user: AuthUser | null };
+  return payload.authenticated && payload.user ? payload.user : null;
+}
+
+export async function loginApi(params: { email: string; password: string }): Promise<AuthUser> {
+  const payload = await postJson<{ user: AuthUser }>('/api/auth/login', params);
+  return payload.user;
+}
+
+export async function registerApi(params: {
+  email: string;
+  password: string;
+  name?: string;
+}): Promise<AuthUser> {
+  const payload = await postJson<{ user: AuthUser }>('/api/auth/register', params);
+  return payload.user;
+}
+
+export async function logoutApi(): Promise<void> {
+  await postJson<{ ok: boolean }>('/api/auth/logout', {});
 }
 
 function serializeRecord(r: YearRecord) {
@@ -56,7 +106,7 @@ function serializeRecord(r: YearRecord) {
 }
 
 export async function checkApiHealth(): Promise<HealthResponse> {
-  const res = await fetch('/api/health');
+  const res = await fetch('/api/health', { credentials: 'same-origin' });
   if (!res.ok) throw new Error('Backend server is unreachable.');
   return (await res.json()) as HealthResponse;
 }

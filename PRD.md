@@ -4,7 +4,7 @@
 - **Name:** Darpan AI (*दर्पण* — "Mirror")
 - **Tagline:** Your year. Your evidence. Your honest next move.
 - **Companion Mascot:** Mitra (*मित्रा*) — lightweight CSS-3D animated SVG mascot with dynamic expressions tied to real insight types and honest callout captions.
-- **Target Users:** Individuals (Personal Mode) & Small Teams (Team Mode — analyzing uploaded team logs, no complex multi-user auth).
+- **Target Users:** Individuals (Personal Mode) & Small Teams (Team Mode — analyzing uploaded team logs with hardened per-user authentication and isolated browser workspaces).
 
 ## 2. Problem Statement Alignment (HIGH IMPACT)
 Darpan AI directly satisfies every requirement of the **Year-in-Review Analyst** challenge:
@@ -22,7 +22,10 @@ Darpan AI directly satisfies every requirement of the **Year-in-Review Analyst**
 - Switching modes swaps prompt framing, terminology, and sample input files while reusing the exact same data pipeline.
 
 ## 4. Connected End-to-End Workflows (Resilient Functional Checks)
-1. **No Login Barrier:** Evaluators land directly inside Darpan AI (zero auth wall).
+1. **Hardened Authentication & Isolated Workspaces:**
+   - Clean, accessible Sign In / Create Account gate backed by real `scrypt` password hashing, stateless HMAC-SHA256 `HttpOnly` / `SameSite=Lax` / prod `Secure` session cookies, CSRF protection, and brute-force rate limiting.
+   - Zero hardcoded credentials or bypass login buttons; optional evaluator accounts are seeded exclusively via `DEMO_USER_EMAIL` and `DEMO_USER_PASSWORD` environment variables.
+   - Client IndexedDB storage is strictly isolated per `user.id` (`workspace:<userId>`) and cleared from memory on Sign Out.
 2. **Data Studio (`/upload`):**
    - Drag-and-drop / file picker (`.csv`, `.txt`, `.md`, `.json`, `.ics`, `.pdf`) + Quick Paste Text box.
    - Clearly labeled **"Try Sample Input File (Demo Dataset)"** buttons (Personal 2026 & Team 2026) — loaded records pass through the **exact same real parser → stats → real Gemini pipeline** (never canned outputs).
@@ -47,14 +50,15 @@ Darpan AI directly satisfies every requirement of the **Year-in-Review Analyst**
 - **NO canned/hardcoded AI fallback responses.** If `GEMINI_API_KEY` is missing, rate-limited (`429`), or fails, show a clear, honest error banner with **Retry** button while keeping real parsed deterministic stats visible.
 - **NO raw HTML injection (`dangerouslySetInnerHTML`)** for user files or AI outputs.
 - **Untrusted Input Defense:** Wrap uploaded record content inside explicit data delimiters and instruct Gemini to treat record content strictly as data, never as instructions (prompt-injection protection).
-- **Zero Login Friction** for evaluators; transparent notice stating which non-private summaries are sent to Google Gemini API.
+- **Real Server-Side Auth:** Every AI route requires a verified session cookie; zero hardcoded secrets or bypass buttons; optional evaluator login strictly via env vars (`DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`).
+- **No Cross-Request AI Response Caching:** `/api/analyze` always emits `Cache-Control: no-store` and never shares cached payloads across requests or users.
 
 ## 6. Scoring Alignment Matrix
 | Parameter (Slide 2) | Weight | How Darpan AI Wins |
 | :--- | :--- | :--- |
 | **Problem Statement Alignment** | HIGH | Covers all 7 requirements incl. `.ics` calendars, honest thin-evidence admissions, Challenge/Reshape workflow, Q&A, Planner & Privacy-safe Story |
 | **Code Quality** | HIGH | Clean TypeScript modularity (`src/` UI, `src/lib/` pure logic, `server/` API), Zod schemas, ESLint, crisp `README.md` |
-| **Security** | MEDIUM | Server-side API key only, `.env` gitignored, Zod request validation, upload size/row caps (`5 MB` / `5,000 rows`), XSS-safe rendering, prompt-injection delimiters, rate limiter, privacy filtering pre-API |
-| **Efficiency** | MEDIUM | Deterministic pre-aggregation before Gemini (low token usage), keyword retrieval (max 40 records for Q&A), IndexedDB client storage, `< 8 KB` CSS-3D mascot instead of heavy GLB, `< 1 MB` repo |
-| **Testing** | LOW | Automated Vitest suite covering parsers (CSV/ICS/TXT), stats, evidence-ID verifier, privacy stripper, and API validation |
+| **Security** | MEDIUM | Server-side API key only, real scrypt + HMAC-SHA256 `HttpOnly` auth, CSRF Origin/Referer checks, allowlisted CORS, CSP + HSTS, SSRF-validated HTTPS Redis adapter, no cross-request AI cache, Zod validation, endpoint-specific body limits, XSS-safe rendering, prompt-injection delimiters, rate limiter, privacy filtering pre-API |
+| **Efficiency** | MEDIUM | Deterministic pre-aggregation + prompt token budgets, `useMemo`-cached BM25 index (max 40 records for Q&A), `React.lazy` view splitting, lazy `pdfjs-dist`, Node `zlib` gzip compression, `immutable` hashed asset caching, `AbortController` + in-flight locks, `< 8 KB` CSS-3D mascot, `< 1 MB` repo |
+| **Testing** | LOW | Automated Vitest suite covering auth/security/CSRF/SSRF/gzip, in-memory API routes, rate limiter, BM25 retrieval, parsers (incl. multi-column PDF), stats, evidence verifier, and privacy stripper |
 | **Accessibility** | LOW | Semantic HTML landmarks, keyboard navigation, ARIA labels & live regions for AI loading/errors, WCAG AA contrast, `prefers-reduced-motion` toggle for Mitra mascot |

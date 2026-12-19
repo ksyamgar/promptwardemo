@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, MessageSquareText, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { isAbortError, runAskApi } from '../../lib/api';
-import { retrieveRelevantRecords } from '../../lib/retrieval';
+import { buildBm25Index, queryBm25Index } from '../../lib/retrieval';
 import type { AppMode, AskMessage, YearRecord } from '../../types/records';
 
 interface AskYearProps {
@@ -53,7 +53,9 @@ export const AskYear: React.FC<AskYearProps> = ({
     };
   }, []);
 
-  const nonPrivateCount = records.filter((r) => !r.excluded).length;
+  // Cache compiled BM25 inverted index per dataset version
+  const bm25Index = useMemo(() => buildBm25Index(records), [records]);
+  const nonPrivateCount = bm25Index.totalPublic;
   const starterChips = mode === 'team' ? TEAM_PROMPTS : PERSONAL_PROMPTS;
 
   const submitQuestion = async (rawQ: string) => {
@@ -68,7 +70,7 @@ export const AskYear: React.FC<AskYearProps> = ({
     onThinkingChange(true);
 
     try {
-      const retrieval = retrieveRelevantRecords(q, records, 40);
+      const retrieval = queryBm25Index(bm25Index, q, 40);
       const res = await runAskApi({
         mode,
         year,

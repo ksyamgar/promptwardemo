@@ -27,7 +27,18 @@ interface DarpanDB extends DBSchema {
 
 const DB_NAME = 'darpan-ai-db';
 const DB_VERSION = 1;
-const STORE_KEY = 'active-workspace';
+
+/**
+ * Returns a strict per-user IndexedDB storage key so switching accounts
+ * never leaks one user's records, analyses, or goals into another session.
+ */
+export function getWorkspaceKey(userId: string): string {
+  const safeId = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) {
+    throw new Error('A valid authenticated user ID is required to access workspace storage.');
+  }
+  return `workspace:${safeId}`;
+}
 
 let dbPromise: Promise<IDBPDatabase<DarpanDB>> | null = null;
 
@@ -44,28 +55,32 @@ function getDb(): Promise<IDBPDatabase<DarpanDB>> {
   return dbPromise;
 }
 
-export async function loadWorkspace(): Promise<WorkspaceSnapshot | null> {
+export async function loadWorkspace(userId: string): Promise<WorkspaceSnapshot | null> {
   try {
     const db = await getDb();
-    return (await db.get('workspace', STORE_KEY)) ?? null;
+    return (await db.get('workspace', getWorkspaceKey(userId))) ?? null;
   } catch {
     return null;
   }
 }
 
-export async function saveWorkspace(snapshot: WorkspaceSnapshot): Promise<void> {
+export async function saveWorkspace(userId: string, snapshot: WorkspaceSnapshot): Promise<void> {
   try {
     const db = await getDb();
-    await db.put('workspace', { ...snapshot, updatedAt: new Date().toISOString() }, STORE_KEY);
+    await db.put(
+      'workspace',
+      { ...snapshot, updatedAt: new Date().toISOString() },
+      getWorkspaceKey(userId)
+    );
   } catch {
     // Graceful no-op if storage quota is blocked in private browsing
   }
 }
 
-export async function clearWorkspace(): Promise<void> {
+export async function clearWorkspace(userId: string): Promise<void> {
   try {
     const db = await getDb();
-    await db.delete('workspace', STORE_KEY);
+    await db.delete('workspace', getWorkspaceKey(userId));
   } catch {
     // Ignore
   }

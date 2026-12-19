@@ -1,13 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { AuthGate } from './components/auth/AuthGate';
+import { EvidenceDrawer } from './components/insights/EvidenceDrawer';
 import { NavHeader } from './components/layout/NavHeader';
 import { MitraMascot } from './components/mascot/MitraMascot';
-import { EvidenceDrawer } from './components/insights/EvidenceDrawer';
 import { DataStudio } from './components/views/DataStudio';
-import { ReviewDashboard } from './components/views/ReviewDashboard';
-import { AskYear } from './components/views/AskYear';
-import { NextYearPlanner } from './components/views/NextYearPlanner';
-import { StoryBuilder } from './components/views/StoryBuilder';
-import { isAbortError, runAnalyzeApi, runChallengeApi } from './lib/api';
+import {
+  ApiError,
+  getSessionMe,
+  isAbortError,
+  logoutApi,
+  runAnalyzeApi,
+  runChallengeApi,
+  type AuthUser,
+} from './lib/api';
 import { buildMonthSummaryLines, computeDataQuality, computeYearStats } from './lib/analytics/stats';
 import { loadPersonalSampleDataset, loadTeamSampleDataset } from './lib/sampleData';
 import { clearWorkspace, loadWorkspace, saveWorkspace } from './lib/storage';
@@ -22,6 +27,20 @@ import type {
   SourceFileMeta,
   YearRecord,
 } from './types/records';
+
+// Code-split heavy views so initial login/studio load stays fast and tiny
+const ReviewDashboard = lazy(() =>
+  import('./components/views/ReviewDashboard').then((m) => ({ default: m.ReviewDashboard }))
+);
+const AskYear = lazy(() =>
+  import('./components/views/AskYear').then((m) => ({ default: m.AskYear }))
+);
+const NextYearPlanner = lazy(() =>
+  import('./components/views/NextYearPlanner').then((m) => ({ default: m.NextYearPlanner }))
+);
+const StoryBuilder = lazy(() =>
+  import('./components/views/StoryBuilder').then((m) => ({ default: m.StoryBuilder }))
+);
 
 const TAB_TO_PATH: Record<AppTab, string> = {
   upload: '/upload',
@@ -39,7 +58,20 @@ function pathToTab(pathname: string): AppTab {
   return 'upload';
 }
 
+const ViewLoadingFallback: React.FC = () => (
+  <div
+    role="status"
+    aria-live="polite"
+    className="darpan-card rounded-2xl p-10 text-center text-sm text-gray-400"
+  >
+    Loading view…
+  </div>
+);
+
 export const App: React.FC = () => {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
   const [mode, setMode] = useState<AppMode>('personal');
   const [activeTab, setActiveTab] = useState<AppTab>(() => pathToTab(window.location.pathname));
   const [records, setRecords] = useState<YearRecord[]>([]);
@@ -47,7 +79,7 @@ export const App: React.FC = () => {
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [askHistory, setAskHistory] = useState<AskMessage[]>([]);
   const [goals, setGoals] = useState<GoalItem[]>([]);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydratedForUserId, setHydratedForUserId] = useState<string | null>(null);
 
   const [analyzing, setAnalyzing] = useState(false);
   const [aiThinking, setAiThinking] = useState(false);
@@ -73,9 +105,44 @@ export const App: React.FC = () => {
     challengeInFlightRef.current = false;
   };
 
+  const resetMemoryState = () => {
+    abortActiveRequests();
+    setAnalyzing(false);
+    setAiThinking(false);
+    setMode('personal');
+    setRecords([]);
+    setFiles([]);
+    setAnalysis(null);
+    setAskHistory([]);
+    setGoals([]);
+    setAiError(null);
+    setInspectedRecordId(null);
+    setHydratedForUserId(null);
+  };
+
   useEffect(() => {
     return () => {
       abortActiveRequests();
+    };
+  }, []);
+
+  // Verify active server session cookie on initial load
+  useEffect(() => {
+    let active = true;
+    void getSessionMe()
+      .then((user) => {
+        if (!active) return;
+        setAuthUser(user);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthUser(null);
+      })
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -94,10 +161,15 @@ export const App: React.FC = () => {
     }
   };
 
-  // Load persisted IndexedDB workspace on boot
+  // Load persisted per-user IndexedDB workspace whenever authenticated user changes
   useEffect(() => {
+    if (!authUser) {
+      setHydratedForUserId(null);
+      return;
+    }
+    const uid = authUser.id;
     let active = true;
-    void loadWorkspace().then((snap) => {
+    void loadWorkspace(uid).then((snap) => {
       if (!active) return;
       if (snap) {
         setMode(snap.mode);
@@ -106,18 +178,25 @@ export const App: React.FC = () => {
         setAnalysis(snap.analysis);
         setAskHistory(snap.askHistory);
         setGoals(snap.goals);
+      } else {
+        setMode('personal');
+        setRecords([]);
+        setFiles([]);
+        setAnalysis(null);
+        setAskHistory([]);
+        setGoals([]);
       }
-      setHydrated(true);
+      setHydratedForUserId(uid);
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [authUser]);
 
-  // Persist workspace to IndexedDB on change
+  // Persist workspace to the active user's isolated IndexedDB key
   useEffect(() => {
-    if (!hydrated) return;
-    void saveWorkspace({
+    if (!authUser || hydratedForUserId !== authUser.id) return;
+    void saveWorkspace(authUser.id, {
       mode,
       records,
       files,
@@ -126,7 +205,7 @@ export const App: React.FC = () => {
       goals,
       updatedAt: new Date().toISOString(),
     });
-  }, [hydrated, mode, records, files, analysis, askHistory, goals]);
+  }, [authUser, hydratedForUserId, mode, records, files, analysis, askHistory, goals]);
 
   const quality = useMemo(() => computeDataQuality(records), [records]);
   const stats = useMemo(() => computeYearStats(records), [records]);
@@ -199,6 +278,30 @@ export const App: React.FC = () => {
     window.setTimeout(() => setRecentPrivacyAction(false), 3800);
   };
 
+  const handleAuthExpired = (err: unknown): boolean => {
+    if (err instanceof ApiError && err.status === 401) {
+      resetMemoryState();
+      setAuthUser(null);
+      return true;
+    }
+    return false;
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await logoutApi();
+    } catch {
+      // Clear local session state even if network request fails
+    }
+    resetMemoryState();
+    setAuthUser(null);
+  };
+
+  const handleAuthenticated = (user: AuthUser) => {
+    resetMemoryState();
+    setAuthUser(user);
+  };
+
   const handleAddParsedBatch = (newRecords: YearRecord[], meta: SourceFileMeta) => {
     setRecords((prev) => [...prev, ...newRecords]);
     setFiles((prev) => [...prev, meta]);
@@ -250,7 +353,9 @@ export const App: React.FC = () => {
     setAskHistory([]);
     setGoals([]);
     setAiError(null);
-    void clearWorkspace();
+    if (authUser) {
+      void clearWorkspace(authUser.id);
+    }
   };
 
   const handleRunAnalysis = async () => {
@@ -287,7 +392,7 @@ export const App: React.FC = () => {
       if (controller.signal.aborted) return;
       setAnalysis(res);
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || handleAuthExpired(err)) return;
       setAiError(err instanceof Error ? err.message : 'Unable to reach Gemini API.');
     } finally {
       if (analyzeAbortRef.current === controller) {
@@ -349,7 +454,7 @@ export const App: React.FC = () => {
         };
       });
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || handleAuthExpired(err)) return;
       throw err;
     } finally {
       if (challengeAbortRef.current === controller) {
@@ -360,6 +465,24 @@ export const App: React.FC = () => {
     }
   };
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div
+          role="status"
+          aria-live="polite"
+          className="darpan-card rounded-2xl px-6 py-5 text-sm text-gray-300"
+        >
+          Verifying session…
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthGate onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       <NavHeader
@@ -368,9 +491,11 @@ export const App: React.FC = () => {
         year={stats.year}
         privateCount={stats.privateCount}
         mitraHidden={mitraHidden}
+        user={authUser}
         onModeChange={setMode}
         onTabChange={navigateTab}
         onToggleMitra={() => setMitraHidden((v) => !v)}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-5 py-5 space-y-5">
@@ -405,56 +530,58 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeTab === 'dashboard' && (
-          <ReviewDashboard
-            stats={stats}
-            analysis={analysis}
-            analyzing={analyzing}
-            aiError={aiError}
-            onRunAnalysis={() => void handleRunAnalysis()}
-            onGoToStudio={() => navigateTab('upload')}
-            onInspectRecord={setInspectedRecordId}
-            onChallenge={handleChallengeInsight}
-          />
-        )}
+        <Suspense fallback={<ViewLoadingFallback />}>
+          {activeTab === 'dashboard' && (
+            <ReviewDashboard
+              stats={stats}
+              analysis={analysis}
+              analyzing={analyzing}
+              aiError={aiError}
+              onRunAnalysis={() => void handleRunAnalysis()}
+              onGoToStudio={() => navigateTab('upload')}
+              onInspectRecord={setInspectedRecordId}
+              onChallenge={handleChallengeInsight}
+            />
+          )}
 
-        {activeTab === 'ask' && (
-          <AskYear
-            mode={mode}
-            year={stats.year}
-            records={records}
-            history={askHistory}
-            onAddMessage={(msg) => setAskHistory((prev) => [msg, ...prev])}
-            onInspectRecord={setInspectedRecordId}
-            onGoToStudio={() => navigateTab('upload')}
-            onThinkingChange={setAiThinking}
-          />
-        )}
+          {activeTab === 'ask' && (
+            <AskYear
+              mode={mode}
+              year={stats.year}
+              records={records}
+              history={askHistory}
+              onAddMessage={(msg) => setAskHistory((prev) => [msg, ...prev])}
+              onInspectRecord={setInspectedRecordId}
+              onGoToStudio={() => navigateTab('upload')}
+              onThinkingChange={setAiThinking}
+            />
+          )}
 
-        {activeTab === 'plan' && (
-          <NextYearPlanner
-            mode={mode}
-            year={stats.year}
-            records={records}
-            analysis={analysis}
-            goals={goals}
-            onSetGoals={setGoals}
-            onInspectRecord={setInspectedRecordId}
-            onGoToReview={() => navigateTab('dashboard')}
-            onThinkingChange={setAiThinking}
-          />
-        )}
+          {activeTab === 'plan' && (
+            <NextYearPlanner
+              mode={mode}
+              year={stats.year}
+              records={records}
+              analysis={analysis}
+              goals={goals}
+              onSetGoals={setGoals}
+              onInspectRecord={setInspectedRecordId}
+              onGoToReview={() => navigateTab('dashboard')}
+              onThinkingChange={setAiThinking}
+            />
+          )}
 
-        {activeTab === 'story' && (
-          <StoryBuilder
-            mode={mode}
-            records={records}
-            stats={stats}
-            analysis={analysis}
-            goals={goals}
-            onInspectRecord={setInspectedRecordId}
-          />
-        )}
+          {activeTab === 'story' && (
+            <StoryBuilder
+              mode={mode}
+              records={records}
+              stats={stats}
+              analysis={analysis}
+              goals={goals}
+              onInspectRecord={setInspectedRecordId}
+            />
+          )}
+        </Suspense>
       </main>
 
       <footer className="no-print border-t border-white/[0.06] py-4 px-5 text-center text-[11px] text-gray-500">

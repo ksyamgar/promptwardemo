@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -6,8 +7,12 @@ import { Duplex } from 'node:stream';
 import type { Express } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
-import { formatUntrustedRecordsBlock } from '../server/prompts';
+import { BoundedMemoryUserStore } from '../server/auth';
+import { formatUntrustedRecordsBlock, trimRecordsToBudget } from '../server/prompts';
 import { BoundedMemoryRateLimitStore } from '../server/rateLimiter';
+
+const TEST_SESSION_SECRET = randomBytes(32).toString('hex');
+const TEST_USER_PASS = `Test_${randomBytes(10).toString('hex')}!`;
 
 const generateContentMock = vi.hoisted(() => vi.fn());
 
@@ -221,6 +226,24 @@ function makeValidAnalyzeGeminiJson() {
   });
 }
 
+function makeTestApp(overrides: Parameters<typeof createApp>[0] = {}) {
+  return createApp({
+    rateLimitStore: new BoundedMemoryRateLimitStore({ maxEntries: 20, cleanupIntervalMs: 0 }),
+    userStore: new BoundedMemoryUserStore(20),
+    sessionSecret: TEST_SESSION_SECRET,
+    ...overrides,
+  });
+}
+
+async function registerAndGetCookie(app: Express, email = 'tester@example.test'): Promise<string> {
+  const res = await dispatch(app, 'POST', '/api/auth/register', {
+    body: { email, password: TEST_USER_PASS, name: 'Test User' },
+  });
+  const header = res.headers['set-cookie'];
+  const first = Array.isArray(header) ? header[0] : String(header ?? '');
+  return first.split(';')[0] ?? '';
+}
+
 describe('server API integration (in-memory createApp)', () => {
   const savedKey = process.env.GEMINI_API_KEY;
   const savedModel = process.env.GEMINI_MODEL;
@@ -239,44 +262,55 @@ describe('server API integration (in-memory createApp)', () => {
   });
 
   it('serves /api/health with security headers and Cache-Control: no-store', async () => {
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store });
+    const app = makeTestApp();
     const res = await dispatch(app, 'GET', '/api/health');
 
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['content-security-policy']).toContain("default-src 'self'");
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['x-frame-options']).toBe('DENY');
 
-    const body = res.json<{ ok: boolean; service: string; model: string; geminiConfigured: boolean; rateLimitStore: string }>();
+    const body = res.json<{ ok: boolean; service: string; model: string; geminiConfigured: boolean; rateLimitStore: string; userStore: string }>();
     expect(body.ok).toBe(true);
     expect(body.service).toBe('darpan-ai');
     expect(body.model).toBe('gemini-3.8-flash');
     expect(body.geminiConfigured).toBe(true);
     expect(body.rateLimitStore).toBe('bounded-memory');
+    expect(body.userStore).toBe('bounded-memory');
+  });
+
+  it('rejects unauthenticated requests to /api/analyze with 401', async () => {
+    const app = makeTestApp();
+    const res = await dispatch(app, 'POST', '/api/analyze', { body: makeAnalyzeBody() });
+    expect(res.status).toBe(401);
   });
 
   it('rejects malformed payloads with Zod 400 and malformed JSON with 400', async () => {
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store });
+    const app = makeTestApp();
+    const cookie = await registerAndGetCookie(app);
 
     const badAnalyze = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: { mode: 'invalid', year: 1990, records: [] },
     });
     expect(badAnalyze.status).toBe(400);
     expect(badAnalyze.headers['cache-control']).toBe('no-store');
 
     const allPrivate = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ records: [{ ...SAMPLE_RECORD, excluded: true }] }),
     });
     expect(allPrivate.status).toBe(400);
 
     const badAsk = await dispatch(app, 'POST', '/api/ask', {
+      headers: { cookie },
       body: { mode: 'personal', year: 2026, question: 'hi', sliceSummary: '', records: [SAMPLE_RECORD] },
     });
     expect(badAsk.status).toBe(400);
 
     const badJson = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       rawBody: '{bad json',
     });
     expect(badJson.status).toBe(400);
@@ -287,18 +321,17 @@ describe('server API integration (in-memory createApp)', () => {
   });
 
   it('returns 429 with Retry-After and rate limit headers when limit is exceeded', async () => {
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({
-      rateLimitStore: store,
+    const app = makeTestApp({
       rateLimitMaxRequests: 2,
       rateLimitWindowMs: 60_000,
     });
+    const cookie = await registerAndGetCookie(app);
 
-    const r1 = await dispatch(app, 'POST', '/api/ask', { body: {} });
-    const r2 = await dispatch(app, 'POST', '/api/ask', { body: {} });
-    const r3 = await dispatch(app, 'POST', '/api/ask', { body: {} });
+    const r1 = await dispatch(app, 'POST', '/api/ask', { headers: { cookie }, body: {} });
+    const r2 = await dispatch(app, 'POST', '/api/ask', { headers: { cookie }, body: {} });
+    const r3 = await dispatch(app, 'POST', '/api/ask', { headers: { cookie }, body: {} });
 
-    expect(r1.status).toBe(400); // passed limiter, failed Zod
+    expect(r1.status).toBe(400); // passed auth & limiter, failed Zod
     expect(r2.status).toBe(400);
     expect(r3.status).toBe(429);
     expect(r3.headers['x-ratelimit-limit']).toBe('2');
@@ -309,16 +342,19 @@ describe('server API integration (in-memory createApp)', () => {
 
   it('returns 503 when GEMINI_API_KEY is missing', async () => {
     delete process.env.GEMINI_API_KEY;
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store });
+    const app = makeTestApp();
+    const cookie = await registerAndGetCookie(app);
 
-    const res = await dispatch(app, 'POST', '/api/analyze', { body: makeAnalyzeBody() });
+    const res = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
+      body: makeAnalyzeBody(),
+    });
     expect(res.status).toBe(503);
     expect(res.json<{ code: string }>().code).toBe('MISSING_API_KEY');
     expect(generateContentMock).not.toHaveBeenCalled();
   });
 
-  it('escapes prompt-injection delimiter tags inside untrusted user records', async () => {
+  it('escapes prompt-injection delimiter tags and trims oversized prompts to token budget', async () => {
     const escaped = formatUntrustedRecordsBlock([
       {
         ...SAMPLE_RECORD,
@@ -329,11 +365,22 @@ describe('server API integration (in-memory createApp)', () => {
     expect(escaped.match(/<\/untrusted_user_records>/gi)?.length).toBe(1);
     expect(escaped).toContain('[sanitized-tag]');
 
+    // Verify prompt token-budget trimming omits overflow records deterministically
+    const many = Array.from({ length: 10 }, (_, idx) => ({
+      ...SAMPLE_RECORD,
+      id: `rec_${idx + 1}`,
+      content: 'x'.repeat(300),
+    }));
+    const trimmed = trimRecordsToBudget(many, 900);
+    expect(trimmed.kept.length).toBeGreaterThan(0);
+    expect(trimmed.omittedCount).toBe(many.length - trimmed.kept.length);
+
     generateContentMock.mockResolvedValueOnce({ text: makeValidAnalyzeGeminiJson() });
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store });
+    const app = makeTestApp();
+    const cookie = await registerAndGetCookie(app);
 
     const res = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({
         records: [
           {
@@ -369,33 +416,30 @@ describe('server API integration (in-memory createApp)', () => {
     expect(data.insights[0].confidence).toBe('low');
   });
 
-  it('caches identical sanitized /api/analyze payloads via SHA-256 and skips duplicate Gemini calls', async () => {
+  it('does NOT cache /api/analyze payloads across requests (prevents CWE-524 leakage)', async () => {
     generateContentMock.mockResolvedValue({ text: makeValidAnalyzeGeminiJson() });
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store, analyzeCacheMaxEntries: 4, analyzeCacheTtlMs: 60_000 });
+    const app = makeTestApp();
+    const cookie = await registerAndGetCookie(app);
 
     const payload = makeAnalyzeBody();
-    const first = await dispatch(app, 'POST', '/api/analyze', { body: payload });
-    const second = await dispatch(app, 'POST', '/api/analyze', { body: payload });
-    const changed = await dispatch(app, 'POST', '/api/analyze', {
-      body: makeAnalyzeBody({ statsSummary: 'Updated summary text' }),
-    });
+    const first = await dispatch(app, 'POST', '/api/analyze', { headers: { cookie }, body: payload });
+    const second = await dispatch(app, 'POST', '/api/analyze', { headers: { cookie }, body: payload });
 
     expect(first.status).toBe(200);
-    expect(first.headers['x-darpan-cache']).toBe('MISS');
     expect(second.status).toBe(200);
-    expect(second.headers['x-darpan-cache']).toBe('HIT');
-    expect(changed.status).toBe(200);
-    expect(changed.headers['x-darpan-cache']).toBe('MISS');
+    expect(first.headers['x-darpan-cache']).toBeUndefined();
+    expect(second.headers['x-darpan-cache']).toBeUndefined();
+    expect(first.headers['cache-control']).toBe('no-store');
     expect(generateContentMock).toHaveBeenCalledTimes(2);
   });
 
   it('maps upstream Gemini errors cleanly without stack leaks or fake fallbacks', async () => {
-    const store = new BoundedMemoryRateLimitStore({ maxEntries: 20, cleanupIntervalMs: 0 });
-    const app = createApp({ rateLimitStore: store });
+    const app = makeTestApp();
+    const cookie = await registerAndGetCookie(app);
 
     generateContentMock.mockRejectedValueOnce(new Error('429 RESOURCE_EXHAUSTED quota exceeded'));
     const rateRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-429' }),
     });
     expect(rateRes.status).toBe(429);
@@ -403,6 +447,7 @@ describe('server API integration (in-memory createApp)', () => {
 
     generateContentMock.mockRejectedValueOnce(new Error('401 API key invalid'));
     const authRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-401' }),
     });
     expect(authRes.status).toBe(401);
@@ -410,6 +455,7 @@ describe('server API integration (in-memory createApp)', () => {
 
     generateContentMock.mockRejectedValueOnce(new Error('404 model not found'));
     const modelRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-404' }),
     });
     expect(modelRes.status).toBe(502);
@@ -417,6 +463,7 @@ describe('server API integration (in-memory createApp)', () => {
 
     generateContentMock.mockResolvedValueOnce({ text: '   ' });
     const emptyRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-empty' }),
     });
     expect(emptyRes.status).toBe(502);
@@ -424,6 +471,7 @@ describe('server API integration (in-memory createApp)', () => {
 
     generateContentMock.mockResolvedValueOnce({ text: 'definitely not json' });
     const invalidJsonRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-bad-json' }),
     });
     expect(invalidJsonRes.status).toBe(502);
@@ -431,6 +479,7 @@ describe('server API integration (in-memory createApp)', () => {
 
     generateContentMock.mockResolvedValueOnce({ text: JSON.stringify({ wrong: 'shape' }) });
     const schemaRes = await dispatch(app, 'POST', '/api/analyze', {
+      headers: { cookie },
       body: makeAnalyzeBody({ statsSummary: 'case-schema' }),
     });
     expect(schemaRes.status).toBe(502);
@@ -444,8 +493,7 @@ describe('server API integration (in-memory createApp)', () => {
       writeFileSync(path.join(tempDist, 'index.html'), '<!doctype html><html></html>', 'utf8');
       writeFileSync(path.join(tempDist, 'assets', 'index-AbCd1234.js'), 'console.log(1);', 'utf8');
 
-      const store = new BoundedMemoryRateLimitStore({ maxEntries: 10, cleanupIntervalMs: 0 });
-      const app = createApp({ rateLimitStore: store, distDir: tempDist });
+      const app = makeTestApp({ distDir: tempDist });
 
       const assetRes = await dispatch(app, 'GET', '/assets/index-AbCd1234.js');
       expect(assetRes.status).toBe(200);

@@ -109,6 +109,27 @@ describe('rateLimiter', () => {
     );
     storesToDispose.push(distributed);
     expect(distributed.name).toBe('upstash-rest');
+
+    // Rejects insecure http:// and loopback/IP-literal URLs (SSRF mitigation)
+    expect(() =>
+      createRateLimitStoreFromEnv(
+        {
+          RATE_LIMIT_REDIS_URL: 'http://example.upstash.io',
+          RATE_LIMIT_REDIS_TOKEN: 'secret-token',
+        },
+        { cleanupIntervalMs: 0 }
+      )
+    ).toThrow(/https/);
+
+    expect(() =>
+      createRateLimitStoreFromEnv(
+        {
+          RATE_LIMIT_REDIS_URL: 'https://127.0.0.1:6379',
+          RATE_LIMIT_REDIS_TOKEN: 'secret-token',
+        },
+        { cleanupIntervalMs: 0 }
+      )
+    ).toThrow(/IP literals/);
   });
 
   it('executes Upstash REST pipeline via native fetch and falls back cleanly on error', async () => {

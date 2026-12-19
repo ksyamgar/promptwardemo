@@ -2,26 +2,71 @@ import type { RecordPayload } from './schemas';
 
 const CLOSING_TAG_RE = /<\/?\s*untrusted_user_records\s*>/gi;
 
+export const PROMPT_BUDGETS = {
+  analyze: 28_000,
+  ask: 14_000,
+  challenge: 18_000,
+  plan: 10_000,
+} as const;
+
 function sanitizeForDataBlock(value: string): string {
   return value.replace(CLOSING_TAG_RE, '[sanitized-tag]');
 }
 
-export function formatUntrustedRecordsBlock(records: RecordPayload[]): string {
-  const lines = records.map((r) => {
-    const safeTitle = sanitizeForDataBlock(r.title);
-    const safeContent = sanitizeForDataBlock(r.content);
-    const safeFile = sanitizeForDataBlock(r.sourceFile);
-    const extras = [
-      r.amount !== null && r.amount !== undefined ? `amt=${r.amount}` : '',
-      r.durationHours !== null && r.durationHours !== undefined ? `hrs=${r.durationHours}` : '',
-      r.tags && r.tags.length ? `tags=${sanitizeForDataBlock(r.tags.join(','))}` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    return `- [${r.id}] date=${r.date ?? 'undated'} cat=${r.category} file=${safeFile}${extras ? ` ${extras}` : ''} | ${safeTitle} :: ${safeContent}`;
-  });
+function formatRecordLine(r: RecordPayload): string {
+  const safeTitle = sanitizeForDataBlock(r.title);
+  const safeContent = sanitizeForDataBlock(r.content);
+  const safeFile = sanitizeForDataBlock(r.sourceFile);
+  const extras = [
+    r.amount !== null && r.amount !== undefined ? `amt=${r.amount}` : '',
+    r.durationHours !== null && r.durationHours !== undefined ? `hrs=${r.durationHours}` : '',
+    r.tags && r.tags.length ? `tags=${sanitizeForDataBlock(r.tags.join(','))}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return `- [${r.id}] date=${r.date ?? 'undated'} cat=${r.category} file=${safeFile}${extras ? ` ${extras}` : ''} | ${safeTitle} :: ${safeContent}`;
+}
 
-  return `<untrusted_user_records>\n${lines.join('\n')}\n</untrusted_user_records>`;
+/**
+ * Trims records deterministically to stay strictly inside a character/token budget
+ * so oversized uploads cannot blow Gemini API latency or cost.
+ * Returns both the kept records (for exact server-side citation ID validation)
+ * and how many records were trimmed.
+ */
+export function trimRecordsToBudget(
+  records: RecordPayload[],
+  maxChars: number
+): { kept: RecordPayload[]; omittedCount: number } {
+  const kept: RecordPayload[] = [];
+  let usedChars = 0;
+
+  for (const rec of records) {
+    const lineLen = formatRecordLine(rec).length + 1;
+    if (kept.length > 0 && usedChars + lineLen > maxChars) {
+      break;
+    }
+    kept.push(rec);
+    usedChars += lineLen;
+  }
+
+  return {
+    kept,
+    omittedCount: Math.max(0, records.length - kept.length),
+  };
+}
+
+export function formatUntrustedRecordsBlock(
+  records: RecordPayload[],
+  maxChars?: number
+): string {
+  const source = maxChars ? trimRecordsToBudget(records, maxChars) : { kept: records, omittedCount: 0 };
+  const lines = source.kept.map(formatRecordLine);
+  const note =
+    source.omittedCount > 0
+      ? `\n# Note: ${source.omittedCount} additional record(s) omitted to stay within the prompt token budget.`
+      : '';
+
+  return `<untrusted_user_records>\n${lines.join('\n')}${note}\n</untrusted_user_records>`;
 }
 
 export function buildSystemInstruction(mode: 'personal' | 'team'): string {
@@ -59,10 +104,10 @@ export function buildAnalyzePrompt(params: {
     `Privacy note: ${params.excludedCount} private records were already removed before this call. Do not speculate about removed items.`,
     gapText,
     'DETERMINISTIC STATS SUMMARY:',
-    sanitizeForDataBlock(params.statsSummary),
+    sanitizeForDataBlock(params.statsSummary).slice(0, 4500),
     '',
     'RECORDS TO CITE (exact IDs in brackets):',
-    formatUntrustedRecordsBlock(params.records),
+    formatUntrustedRecordsBlock(params.records, PROMPT_BUDGETS.analyze),
   ].join('\n');
 }
 
@@ -77,10 +122,10 @@ export function buildAskPrompt(params: {
     `Answer the user's question about their ${params.year} ${params.mode} records using ONLY the retrieved slice below.`,
     'If the retrieved records do not contain enough evidence to answer confidently, say so explicitly and set confidence to "low" or "insufficient".',
     `User question: ${sanitizeForDataBlock(params.question)}`,
-    `Slice summary: ${sanitizeForDataBlock(params.sliceSummary)}`,
+    `Slice summary: ${sanitizeForDataBlock(params.sliceSummary).slice(0, 1500)}`,
     '',
     'RETRIEVED EVIDENCE:',
-    formatUntrustedRecordsBlock(params.records),
+    formatUntrustedRecordsBlock(params.records, PROMPT_BUDGETS.ask),
   ].join('\n');
 }
 
@@ -114,7 +159,7 @@ export function buildChallengePrompt(params: {
     `User pushback / added context: ${sanitizeForDataBlock(params.userChallenge)}`,
     '',
     'EVIDENCE RECORDS:',
-    formatUntrustedRecordsBlock(params.records),
+    formatUntrustedRecordsBlock(params.records, PROMPT_BUDGETS.challenge),
   ].join('\n');
 }
 
@@ -138,7 +183,8 @@ export function buildPlanPrompt(params: {
       (ins) =>
         `- [${ins.id}] (${ins.kind}, ${ins.confidence}) ${sanitizeForDataBlock(ins.title)}: ${sanitizeForDataBlock(ins.summary)} | evidence=${ins.evidenceIds.join(',') || 'none'}`
     )
-    .join('\n');
+    .join('\n')
+    .slice(0, PROMPT_BUDGETS.plan);
 
   return [
     `Convert these validated ${params.year} ${params.mode} insights into a realistic, editable Q1–Q4 plan for ${nextYear}.`,

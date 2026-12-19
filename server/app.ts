@@ -2,7 +2,29 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BoundedTtlCache, sha256PayloadKey } from './cache';
+import {
+  BoundedRevocationList,
+  SESSION_COOKIE_NAME,
+  UserStoreFullError,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  createCorsMiddleware,
+  createCsrfMiddleware,
+  createRequireAuthMiddleware,
+  createSessionToken,
+  createUserStoreFromEnv,
+  hashPassword,
+  normalizeEmail,
+  parseAllowedOrigins,
+  parseCookieHeader,
+  resolveSessionSecret,
+  toPublicUser,
+  verifyAgainstDummy,
+  verifyPassword,
+  verifySessionToken,
+  type UserStore,
+} from './auth';
+import { gzipCompression } from './compression';
 import {
   GeminiApiError,
   generateStructuredJson,
@@ -10,11 +32,13 @@ import {
   isGeminiConfigured,
 } from './gemini';
 import {
+  PROMPT_BUDGETS,
   buildAnalyzePrompt,
   buildAskPrompt,
   buildChallengePrompt,
   buildPlanPrompt,
   buildSystemInstruction,
+  trimRecordsToBudget,
 } from './prompts';
 import {
   createRateLimitMiddleware,
@@ -29,7 +53,9 @@ import {
   GeminiAskOutputSchema,
   GeminiChallengeOutputSchema,
   GeminiPlanOutputSchema,
+  LoginRequestSchema,
   PlanRequestSchema,
+  RegisterRequestSchema,
 } from './schemas';
 import { verifyEvidenceItem, verifyRecordIdList } from './validateEvidence';
 
@@ -38,83 +64,129 @@ const __dirname = path.dirname(__filename);
 
 const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/;
 
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
 export interface CreateAppOptions {
   rateLimitStore?: RateLimitStore;
   rateLimitMaxRequests?: number;
   rateLimitWindowMs?: number;
   rateLimitMaxEntries?: number;
-  analyzeCacheMaxEntries?: number;
-  analyzeCacheTtlMs?: number;
+  authRateLimitMaxRequests?: number;
+  authRateLimitWindowMs?: number;
+  userStore?: UserStore;
+  sessionSecret?: string;
+  allowedOrigins?: string[];
   distDir?: string;
   trustProxy?: boolean | number;
-}
-
-interface CachedAnalyzePayload {
-  executiveSummary: string;
-  overallConfidence: 'high' | 'medium' | 'low' | 'insufficient';
-  model: string;
-  generatedAt: string;
-  analyzedRecordCount: number;
-  excludedRecordCount: number;
-  strippedTotalCount: number;
-  insights: Array<{
-    id: string;
-    kind: 'highlight' | 'pattern' | 'turning_point' | 'blind_spot' | 'limitation';
-    title: string;
-    summary: string;
-    whyItMatters: string;
-    evidenceIds: string[];
-    invalidIdsStripped: string[];
-    confidence: 'high' | 'medium' | 'low' | 'insufficient';
-    limitation: string;
-    relatedMonths: number[];
-    version: number;
-    revisions: never[];
-  }>;
+  isProduction?: boolean;
 }
 
 export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
+  const isProd = options.isProduction ?? process.env.NODE_ENV === 'production';
+
   app.disable('x-powered-by');
   // Cloud Run sits behind a single Google load balancer hop
   app.set('trust proxy', options.trustProxy ?? 1);
+
+  const sessionSecret = resolveSessionSecret(process.env, options.sessionSecret);
+  const userStore = options.userStore ?? createUserStoreFromEnv(process.env);
+  const localRevocations = new BoundedRevocationList(2000);
 
   const rateLimitStore =
     options.rateLimitStore ??
     createRateLimitStoreFromEnv(process.env, {
       maxEntries: options.rateLimitMaxEntries ?? 1000,
     });
+
+  const allowedOrigins =
+    options.allowedOrigins !== undefined
+      ? parseAllowedOrigins(options.allowedOrigins.join(','))
+      : parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+
   app.locals.rateLimitStoreName = rateLimitStore.name;
+  app.locals.userStoreName = userStore.name;
+  app.locals.userStore = userStore;
 
-  const analyzeCache = new BoundedTtlCache<CachedAnalyzePayload>({
-    maxEntries: options.analyzeCacheMaxEntries ?? 64,
-    ttlMs: options.analyzeCacheTtlMs ?? 10 * 60_000,
-  });
-
-  // Basic security headers (no extra bloat)
+  // Strict security headers (CSP, HSTS in production, anti-sniff, clickjacking protection)
   app.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy', CSP_POLICY);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
-  // Never allow shared/browser caching of dynamic API responses
+  // Zero-dependency gzip compression for text/JSON/JS/CSS/SVG responses >= 1 KB
+  app.use(gzipCompression());
+
+  // Never cache dynamic API responses
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
-  app.use(express.json({ limit: '5mb' }));
+  // Strict allowlisted CORS (no `*` with credentials) + CSRF Origin/Referer checks
+  app.use('/api', createCorsMiddleware(allowedOrigins));
+  app.use('/api', createCsrfMiddleware(allowedOrigins));
 
+  // Endpoint-specific JSON body limits
+  const authJsonParser = express.json({ limit: '16kb' });
+  const askJsonParser = express.json({ limit: '1mb' });
+  const planJsonParser = express.json({ limit: '1mb' });
+  const challengeJsonParser = express.json({ limit: '2mb' });
+  const analyzeJsonParser = express.json({ limit: '5mb' });
+
+  const authWindowMs = options.authRateLimitWindowMs ?? 15 * 60_000;
+  const authMaxPerIp = options.authRateLimitMaxRequests ?? 15;
+  const authMaxPerEmail = Math.max(3, Math.floor(options.authRateLimitMaxRequests ?? 10));
+
+  const loginIpLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    limit: authMaxPerIp,
+    windowMs: authWindowMs,
+    keyGenerator: (req) => `auth_ip:${req.ip || 'unknown'}`,
+    errorMessage: 'Too many authentication attempts. Please wait and try again.',
+  });
+
+  const registerIpLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    limit: Math.max(5, Math.floor(authMaxPerIp)),
+    windowMs: authWindowMs,
+    keyGenerator: (req) => `reg_ip:${req.ip || 'unknown'}`,
+    errorMessage: 'Too many registration attempts. Please wait and try again.',
+  });
+
+  // AI route rate limiter scoped per authenticated user (falls back to req.ip only)
   const apiRateLimiter = createRateLimitMiddleware({
     store: rateLimitStore,
     limit: options.rateLimitMaxRequests ?? 30,
     windowMs: options.rateLimitWindowMs ?? 60_000,
+    keyGenerator: (req) => (req.user?.id ? `usr:${req.user.id}` : `ip:${req.ip || 'unknown'}`),
   });
 
-  // Health check
+  const requireAuth = createRequireAuthMiddleware({
+    sessionSecret,
+    userStore,
+    localRevocations,
+  });
+
+  // Health check (no PII, no auth required for Cloud Run probes)
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -122,12 +194,176 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       model: getConfiguredModel(),
       geminiConfigured: isGeminiConfigured(),
       rateLimitStore: rateLimitStore.name,
+      userStore: userStore.name,
       timestamp: new Date().toISOString(),
     });
   });
 
+  // ---- Auth Endpoints ----
+
+  app.post('/api/auth/register', registerIpLimiter, authJsonParser, async (req, res, next) => {
+    try {
+      const parsed = RegisterRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message ?? 'Invalid registration details.',
+          details: parsed.error.issues.slice(0, 4).map((i) => i.message),
+        });
+        return;
+      }
+
+      const email = normalizeEmail(parsed.data.email);
+      const existing = await userStore.findByEmail(email);
+      if (existing) {
+        res.status(409).json({
+          error: 'An account with that email already exists.',
+          code: 'EMAIL_EXISTS',
+        });
+        return;
+      }
+
+      const passwordHash = hashPassword(parsed.data.password);
+      const created = await userStore.create({
+        email,
+        name: parsed.data.name ?? (email.split('@')[0] || 'User'),
+        passwordHash,
+      });
+
+      if (!created) {
+        res.status(409).json({
+          error: 'An account with that email already exists.',
+          code: 'EMAIL_EXISTS',
+        });
+        return;
+      }
+
+      const publicUser = toPublicUser(created);
+      const { token } = createSessionToken(publicUser, sessionSecret);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, { secure: isProd }));
+      res.status(201).json({ user: publicUser });
+    } catch (err) {
+      if (err instanceof UserStoreFullError) {
+        res.status(503).json({ error: err.message, code: 'STORE_CAPACITY_REACHED' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/login', loginIpLimiter, authJsonParser, async (req, res, next) => {
+    try {
+      const parsed = LoginRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'Please enter a valid email and password.',
+          details: parsed.error.issues.slice(0, 4).map((i) => i.message),
+        });
+        return;
+      }
+
+      const email = normalizeEmail(parsed.data.email);
+
+      // Secondary per-email brute-force guard
+      const emailDecision = await rateLimitStore.check(
+        `auth_email:${email}`,
+        authMaxPerEmail,
+        authWindowMs
+      );
+      if (!emailDecision.allowed) {
+        res.setHeader('Retry-After', String(emailDecision.retryAfterSec));
+        res.status(429).json({
+          error: 'Too many sign-in attempts for this account. Please wait and try again.',
+          code: 'LOCAL_RATE_LIMIT',
+          retryAfterSec: emailDecision.retryAfterSec,
+        });
+        return;
+      }
+
+      const user = await userStore.findByEmail(email);
+      if (!user) {
+        verifyAgainstDummy(parsed.data.password);
+        res.status(401).json({
+          error: 'Invalid email or password.',
+          code: 'INVALID_CREDENTIALS',
+        });
+        return;
+      }
+
+      if (!verifyPassword(parsed.data.password, user.passwordHash)) {
+        res.status(401).json({
+          error: 'Invalid email or password.',
+          code: 'INVALID_CREDENTIALS',
+        });
+        return;
+      }
+
+      const publicUser = toPublicUser(user);
+      const { token } = createSessionToken(publicUser, sessionSecret);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, { secure: isProd }));
+      res.json({ user: publicUser });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/logout', authJsonParser, async (req, res) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+    if (rawToken) {
+      const payload = verifySessionToken(rawToken, sessionSecret);
+      if (payload) {
+        const expMs = payload.exp * 1000;
+        localRevocations.revoke(payload.jti, expMs);
+        if (userStore.revokeSession) {
+          try {
+            await userStore.revokeSession(payload.jti, expMs);
+          } catch {
+            console.warn('[auth] Distributed revocation write failed; session revoked locally.');
+          }
+        }
+      }
+    }
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader({ secure: isProd }));
+    res.json({ ok: true });
+  });
+
+  // Non-throwing session status check for initial browser boot (avoids 401 console noise)
+  app.get('/api/auth/session', async (req, res) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+    if (!rawToken) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    const payload = verifySessionToken(rawToken, sessionSecret);
+    if (!payload || localRevocations.isRevoked(payload.jti)) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    if (userStore.isRevoked) {
+      try {
+        if (await userStore.isRevoked(payload.jti)) {
+          res.json({ authenticated: false, user: null });
+          return;
+        }
+      } catch {
+        // Fall through to local revocation state
+      }
+    }
+    res.json({
+      authenticated: true,
+      user: { id: payload.sub, email: payload.email, name: payload.name },
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  // ---- Protected AI Endpoints (NO cross-request caching of user payloads) ----
+
   // POST /api/analyze
-  app.post('/api/analyze', apiRateLimiter, async (req, res, next) => {
+  app.post('/api/analyze', requireAuth, apiRateLimiter, analyzeJsonParser, async (req, res, next) => {
     try {
       const parsed = AnalyzeRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -148,38 +384,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return;
       }
 
-      const validIdSet = new Set(publicRecords.map((r) => r.id));
+      const trimmed = trimRecordsToBudget(publicRecords, PROMPT_BUDGETS.analyze);
+      const validIdSet = new Set(trimmed.kept.map((r) => r.id));
       const totalExcluded = parsed.data.excludedCount + serverStrippedPrivate;
-      const configuredModel = getConfiguredModel();
-
-      // Canonical SHA-256 cache key over the sanitized payload (post-exclusion)
-      const cacheKey = sha256PayloadKey({
-        model: configuredModel,
-        mode: parsed.data.mode,
-        year: parsed.data.year,
-        statsSummary: parsed.data.statsSummary,
-        coverageGaps: [...parsed.data.coverageGaps].sort((a, b) => a - b),
-        excludedCount: totalExcluded,
-        records: publicRecords.map((r) => ({
-          id: r.id,
-          date: r.date,
-          month: r.month,
-          category: r.category,
-          title: r.title,
-          content: r.content,
-          amount: r.amount ?? null,
-          durationHours: r.durationHours ?? null,
-          tags: r.tags ?? [],
-          sourceFile: r.sourceFile,
-        })),
-      });
-
-      const cached = analyzeCache.get(cacheKey);
-      if (cached) {
-        res.setHeader('X-Darpan-Cache', 'HIT');
-        res.json(cached);
-        return;
-      }
 
       const { data, model } = await generateStructuredJson({
         systemInstruction: buildSystemInstruction(parsed.data.mode),
@@ -189,7 +396,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
           statsSummary: parsed.data.statsSummary,
           coverageGaps: parsed.data.coverageGaps,
           excludedCount: totalExcluded,
-          records: publicRecords,
+          records: trimmed.kept,
         }),
         schema: GeminiAnalyzeOutputSchema,
         schemaName: 'DarpanAnalysis',
@@ -207,7 +414,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         };
       });
 
-      const responsePayload: CachedAnalyzePayload = {
+      res.json({
         executiveSummary: data.executiveSummary,
         overallConfidence:
           insights.every((i) => i.confidence === 'insufficient' || i.confidence === 'low')
@@ -215,22 +422,18 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
             : data.overallConfidence,
         model,
         generatedAt: new Date().toISOString(),
-        analyzedRecordCount: publicRecords.length,
+        analyzedRecordCount: trimmed.kept.length,
         excludedRecordCount: totalExcluded,
         strippedTotalCount,
         insights,
-      };
-
-      analyzeCache.set(cacheKey, responsePayload);
-      res.setHeader('X-Darpan-Cache', 'MISS');
-      res.json(responsePayload);
+      });
     } catch (err) {
       next(err);
     }
   });
 
   // POST /api/ask
-  app.post('/api/ask', apiRateLimiter, async (req, res, next) => {
+  app.post('/api/ask', requireAuth, apiRateLimiter, askJsonParser, async (req, res, next) => {
     try {
       const parsed = AskRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -249,7 +452,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return;
       }
 
-      const validIdSet = new Set(publicRecords.map((r) => r.id));
+      const trimmed = trimRecordsToBudget(publicRecords, PROMPT_BUDGETS.ask);
+      const validIdSet = new Set(trimmed.kept.map((r) => r.id));
 
       const { data, model } = await generateStructuredJson({
         systemInstruction: buildSystemInstruction(parsed.data.mode),
@@ -258,7 +462,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
           year: parsed.data.year,
           question: parsed.data.question,
           sliceSummary: parsed.data.sliceSummary,
-          records: publicRecords,
+          records: trimmed.kept,
         }),
         schema: GeminiAskOutputSchema,
         schemaName: 'DarpanAskResponse',
@@ -268,7 +472,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       res.json({
         ...verified.item,
-        retrievedCount: publicRecords.length,
+        retrievedCount: trimmed.kept.length,
         model,
         createdAt: new Date().toISOString(),
       });
@@ -278,7 +482,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   });
 
   // POST /api/challenge
-  app.post('/api/challenge', apiRateLimiter, async (req, res, next) => {
+  app.post('/api/challenge', requireAuth, apiRateLimiter, challengeJsonParser, async (req, res, next) => {
     try {
       const parsed = ChallengeRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -297,7 +501,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return;
       }
 
-      const validIdSet = new Set(publicRecords.map((r) => r.id));
+      const trimmed = trimRecordsToBudget(publicRecords, PROMPT_BUDGETS.challenge);
+      const validIdSet = new Set(trimmed.kept.map((r) => r.id));
 
       const { data, model } = await generateStructuredJson({
         systemInstruction: buildSystemInstruction(parsed.data.mode),
@@ -306,7 +511,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
           year: parsed.data.year,
           insight: parsed.data.insight,
           userChallenge: parsed.data.userChallenge,
-          records: publicRecords,
+          records: trimmed.kept,
         }),
         schema: GeminiChallengeOutputSchema,
         schemaName: 'DarpanChallengeResponse',
@@ -339,7 +544,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   });
 
   // POST /api/plan
-  app.post('/api/plan', apiRateLimiter, async (req, res, next) => {
+  app.post('/api/plan', requireAuth, apiRateLimiter, planJsonParser, async (req, res, next) => {
     try {
       const parsed = PlanRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -426,10 +631,19 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     });
   }
 
-  // Centralized error handler (no fake fallbacks, no stack leaks)
+  // Centralized error handler (no fake fallbacks, no stack leaks, no PII)
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof GeminiApiError) {
       res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    const isPayloadTooLarge =
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large';
+    if (isPayloadTooLarge) {
+      res.status(413).json({ error: 'Request payload is too large for this endpoint.' });
       return;
     }
     const isMalformedJson = err instanceof SyntaxError;

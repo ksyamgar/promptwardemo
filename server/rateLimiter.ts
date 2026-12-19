@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { validateExternalHttpsUrl } from './urlValidation';
 
 export interface RateLimitDecision {
   allowed: boolean;
@@ -163,19 +164,11 @@ interface UpstashPipelineEntry {
   error?: string;
 }
 
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Optional distributed rate limit store backed by Upstash Redis REST API.
- * Uses native `fetch` (zero extra npm dependencies) with atomic fixed-window
- * INCR + PEXPIRE pipelines and a bounded local fallback on transient failures.
+ * Strictly validates HTTPS external URLs (blocks SSRF), uses native `fetch`
+ * (zero extra npm dependencies) with atomic fixed-window INCR + PEXPIRE
+ * pipelines, AbortSignal.timeout(2000), and a bounded local fallback.
  */
 export class UpstashRestRateLimitStore implements RateLimitStore {
   readonly name = 'upstash-rest';
@@ -188,18 +181,15 @@ export class UpstashRestRateLimitStore implements RateLimitStore {
   private warnedFallback = false;
 
   constructor(options: UpstashRestRateLimitStoreOptions) {
-    const trimmedUrl = options.url.trim().replace(/\/+$/, '');
-    if (!isValidHttpUrl(trimmedUrl)) {
-      throw new Error('RATE_LIMIT_REDIS_URL must be a valid http(s) URL.');
-    }
+    const validated = validateExternalHttpsUrl(options.url, 'RATE_LIMIT_REDIS_URL');
     const trimmedToken = options.token.trim();
     if (!trimmedToken) {
       throw new Error('RATE_LIMIT_REDIS_TOKEN must be non-empty.');
     }
-    this.baseUrl = trimmedUrl;
+    this.baseUrl = validated.toString().replace(/\/+$/, '');
     this.token = trimmedToken;
     this.keyPrefix = options.keyPrefix?.trim() || 'darpan:rl';
-    this.timeoutMs = Math.max(250, Math.floor(options.timeoutMs ?? 2000));
+    this.timeoutMs = Math.max(250, Math.min(2000, Math.floor(options.timeoutMs ?? 2000)));
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.fallbackStore =
       options.fallbackStore ?? new BoundedMemoryRateLimitStore({ maxEntries: 500 });
@@ -282,7 +272,8 @@ export function createRateLimitStoreFromEnv(
   const redisUrl = (env.RATE_LIMIT_REDIS_URL || '').trim();
   const redisToken = (env.RATE_LIMIT_REDIS_TOKEN || '').trim();
 
-  if (redisUrl && redisToken && isValidHttpUrl(redisUrl)) {
+  if (redisUrl && redisToken) {
+    // Strictly validates HTTPS & blocks SSRF hosts; throws on unsafe configuration
     return new UpstashRestRateLimitStore({
       url: redisUrl,
       token: redisToken,
@@ -298,12 +289,12 @@ export interface RateLimitMiddlewareOptions {
   limit: number;
   windowMs: number;
   keyGenerator?: (req: Request) => string;
+  errorMessage?: string;
 }
 
 export function createRateLimitMiddleware(options: RateLimitMiddlewareOptions) {
-  const getKey =
-    options.keyGenerator ??
-    ((req: Request) => req.ip || req.socket.remoteAddress || 'unknown');
+  // Strictly use Express req.ip (with trust proxy = 1), never manually parse X-Forwarded-For
+  const getKey = options.keyGenerator ?? ((req: Request) => req.ip || 'unknown');
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -319,7 +310,9 @@ export function createRateLimitMiddleware(options: RateLimitMiddlewareOptions) {
       if (!decision.allowed) {
         res.setHeader('Retry-After', String(decision.retryAfterSec));
         res.status(429).json({
-          error: 'Too many requests in one minute. Please pause briefly and try again.',
+          error:
+            options.errorMessage ??
+            'Too many requests in one minute. Please pause briefly and try again.',
           code: 'LOCAL_RATE_LIMIT',
           retryAfterSec: decision.retryAfterSec,
         });

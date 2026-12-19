@@ -1,5 +1,19 @@
 import { z } from 'zod';
 
+export const RegisterRequestSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(254),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password must be at most 128 characters.'),
+  name: z.string().trim().min(1).max(80).optional(),
+});
+
+export const LoginRequestSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(254),
+  password: z.string().min(1, 'Password is required.').max(128),
+});
+
 export const ModeSchema = z.enum(['personal', 'team']);
 export const ConfidenceSchema = z.enum(['high', 'medium', 'low', 'insufficient']);
 export const InsightKindSchema = z.enum([
