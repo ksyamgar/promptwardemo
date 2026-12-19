@@ -6,6 +6,7 @@ import {
   Lock,
   LogOut,
   MessageSquareText,
+  NotebookPen,
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface NavHeaderProps {
 
 const TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'upload', label: 'Studio', icon: UploadCloud },
+  { id: 'log', label: 'Log', icon: NotebookPen },
   { id: 'dashboard', label: 'Review', icon: Compass },
   { id: 'ask', label: 'Ask', icon: MessageSquareText },
   { id: 'plan', label: 'Plan', icon: CalendarRange },

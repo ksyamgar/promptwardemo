@@ -14,6 +14,12 @@ import {
   type AuthUser,
 } from './lib/api';
 import { buildMonthSummaryLines, computeDataQuality, computeYearStats } from './lib/analytics/stats';
+import {
+  DAILY_SOURCE_FILE,
+  buildDailyRecord,
+  updateDailyRecord,
+  type DailyEntryInput,
+} from './lib/dailyLog';
 import { loadPersonalSampleDataset, loadTeamSampleDataset } from './lib/sampleData';
 import { clearWorkspace, loadWorkspace, saveWorkspace } from './lib/storage';
 import type {
@@ -32,6 +38,9 @@ import type {
 const AuthGate = lazy(() =>
   import('./components/auth/AuthGate').then((m) => ({ default: m.AuthGate }))
 );
+const DailyLog = lazy(() =>
+  import('./components/views/DailyLog').then((m) => ({ default: m.DailyLog }))
+);
 const ReviewDashboard = lazy(() =>
   import('./components/views/ReviewDashboard').then((m) => ({ default: m.ReviewDashboard }))
 );
@@ -47,6 +56,7 @@ const StoryBuilder = lazy(() =>
 
 const TAB_TO_PATH: Record<AppTab, string> = {
   upload: '/upload',
+  log: '/log',
   dashboard: '/dashboard',
   ask: '/ask',
   plan: '/plan',
@@ -54,6 +64,7 @@ const TAB_TO_PATH: Record<AppTab, string> = {
 };
 
 function pathToTab(pathname: string): AppTab {
+  if (pathname.startsWith('/log')) return 'log';
   if (pathname.startsWith('/dashboard')) return 'dashboard';
   if (pathname.startsWith('/ask')) return 'ask';
   if (pathname.startsWith('/plan')) return 'plan';
@@ -239,6 +250,12 @@ export const App: React.FC = () => {
         callout: `Drop your ${stats.year} CSV, ICS calendar, journal notes, or PDF — I'll mirror the truth with clickable proof.`,
       };
     }
+    if (activeTab === 'log') {
+      return {
+        mood: 'curious',
+        callout: `Daily Log active: ${stats.nonPrivateCount} AI-eligible record${stats.nonPrivateCount === 1 ? '' : 's'} saved in your private workspace (${stats.privateCount} locked). Hit Analyze whenever you're ready.`,
+      };
+    }
     if (activeTab === 'plan') {
       return {
         mood: 'planning',
@@ -312,6 +329,67 @@ export const App: React.FC = () => {
     setRecords((prev) => [...prev, ...newRecords]);
     setFiles((prev) => [...prev, meta]);
     setAiError(null);
+  };
+
+  const syncDailyFileMeta = (nextRecords: YearRecord[]) => {
+    const dailyRows = nextRecords.filter(
+      (r) => r.sourceFormat === 'daily' || r.sourceFile === DAILY_SOURCE_FILE
+    );
+    setFiles((prev) => {
+      const others = prev.filter((f) => f.name !== DAILY_SOURCE_FILE);
+      if (dailyRows.length === 0) return others;
+      const meta: SourceFileMeta = {
+        name: DAILY_SOURCE_FILE,
+        format: 'daily',
+        sizeBytes: dailyRows.reduce((sum, r) => sum + r.rawSnippet.length, 0),
+        rowCount: dailyRows.length,
+        validDateCount: dailyRows.filter((r) => Boolean(r.date)).length,
+        missingDateCount: dailyRows.filter((r) => !r.date).length,
+        duplicateCount: dailyRows.filter((r) => r.isDuplicate).length,
+        excluded: dailyRows.every((r) => r.excluded),
+        uploadedAt: new Date().toISOString(),
+      };
+      return [...others, meta];
+    });
+  };
+
+  const handleAddDailyRecord = (input: DailyEntryInput): YearRecord => {
+    const created = buildDailyRecord(input, records);
+    const nextRecords = [...records, created];
+    setRecords(nextRecords);
+    syncDailyFileMeta(nextRecords);
+    setAiError(null);
+    if (created.excluded) flashPrivacyShield();
+    return created;
+  };
+
+  const handleUpdateDailyRecord = (recordId: string, input: DailyEntryInput) => {
+    const nextRecords = records.map((r) =>
+      r.id === recordId ? updateDailyRecord(r, input) : r
+    );
+    setRecords(nextRecords);
+    syncDailyFileMeta(nextRecords);
+    setAiError(null);
+  };
+
+  const handleDeleteRecord = (recordId: string) => {
+    const target = records.find((r) => r.id === recordId);
+    const nextRecords = records.filter((r) => r.id !== recordId);
+    setRecords(nextRecords);
+    if (target?.sourceFile === DAILY_SOURCE_FILE || target?.sourceFormat === 'daily') {
+      syncDailyFileMeta(nextRecords);
+    } else if (target) {
+      setFiles((prev) =>
+        prev
+          .map((f) =>
+            f.name === target.sourceFile
+              ? { ...f, rowCount: Math.max(0, f.rowCount - 1) }
+              : f
+          )
+          .filter((f) => f.rowCount > 0)
+      );
+    }
+    if (inspectedRecordId === recordId) setInspectedRecordId(null);
   };
 
   const handleLoadSample = (sampleMode: AppMode) => {
@@ -557,6 +635,20 @@ export const App: React.FC = () => {
         )}
 
         <Suspense fallback={<ViewLoadingFallback />}>
+          {activeTab === 'log' && (
+            <DailyLog
+              mode={mode}
+              records={records}
+              analyzing={analyzing}
+              onAddDailyRecord={handleAddDailyRecord}
+              onUpdateDailyRecord={handleUpdateDailyRecord}
+              onDeleteRecord={handleDeleteRecord}
+              onToggleRecordExclude={handleToggleRecordExclude}
+              onInspectRecord={setInspectedRecordId}
+              onRunAnalysis={() => void handleRunAnalysis()}
+            />
+          )}
+
           {activeTab === 'dashboard' && (
             <ReviewDashboard
               stats={stats}

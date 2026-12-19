@@ -1,6 +1,6 @@
 export type AppMode = 'personal' | 'team';
 
-export type AppTab = 'upload' | 'dashboard' | 'ask' | 'plan' | 'story';
+export type AppTab = 'upload' | 'log' | 'dashboard' | 'ask' | 'plan' | 'story';
 
 export type RecordCategory =
   | 'Projects/Work'
@@ -10,7 +10,7 @@ export type RecordCategory =
   | 'Goals/Milestones'
   | 'Friction/Drains';
 
-export type SourceFormat = 'csv' | 'ics' | 'txt' | 'md' | 'json' | 'pdf' | 'paste';
+export type SourceFormat = 'csv' | 'ics' | 'txt' | 'md' | 'json' | 'pdf' | 'paste' | 'daily';
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'insufficient';
 
